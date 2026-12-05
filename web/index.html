@@ -584,6 +584,9 @@ body[data-glass="2"] .locPanel,body[data-glass="3"] .locPanel{background:rgba(20
   display:flex;flex-direction:column;padding:8px 9px 0;
 }
 .covPanel.show{transform:translateX(0)}
+/* 点「全选第一个」：面板顺着从左往右滑出去，配封面留在后台 */
+.covPanel.covOut{transform:translateX(104%);opacity:.2;
+  transition:transform .34s cubic-bezier(.32,.8,.2,1),opacity .3s ease}
 body[data-glass="1"] .covPanel{background:rgba(20,17,13,.64)}
 body[data-glass="2"] .covPanel,body[data-glass="3"] .covPanel{background:rgba(20,17,13,.52)}
 .covBody{flex:1;min-height:0;overflow:auto;padding:2px 0 8px}
@@ -616,14 +619,38 @@ body.ballmode{width:100vw;height:100vh;overflow:hidden;background:#140F09 !impor
 html.ballmode-on{background:#140F09}
 body.ballmode .ballLayer{display:flex}
 body.ballmode .win{display:none}
+/* 那圈光用 canvas 画：先在 4 倍尺寸（160×160）上把环画完，再缩到 40px 显示。
+   40px 上直接光栅化圆环时，斜对角每个像素被"环"覆盖的比例跟正方向完全不一样，
+   必然出现锯齿、断裂和明暗斑——这是窗口物理只有 40 像素决定的，改半径改宽度都救不回来。
+   放大 4 倍画好再缩小，浏览器降采样时会把边缘摊成渐变，整圈亮度一致，斜对角也不再毛糙。 */
+.glow{position:absolute;inset:0;width:40px;height:40px;z-index:2;display:block;
+  opacity:0;pointer-events:none;transition:opacity .12s linear}
+body.ballmode.glowon .glow{opacity:1}
+/* ① 间接闪烁：亮一下歇一下，暗的那段彻底干净，跟没开光一样 */
+body.ballmode.glowon.g-pulse .glow{animation:glowPulse 2.8s ease-in-out infinite}
+@keyframes glowPulse{
+  0%,24%{opacity:0} 46%,62%{opacity:1} 86%,100%{opacity:0} }
+/* ② 持续闪烁：一直亮着，亮度小幅呼吸 */
+body.ballmode.glowon.g-steady .glow{animation:glowSteady 1.05s ease-in-out infinite alternate}
+@keyframes glowSteady{from{opacity:.55}to{opacity:1}}
+/* ③ 旋转减亮：明暗那一段由 canvas 里的锥形遮罩自己转，这里的 opacity 只管常亮 */
+body.ballmode.glowon.g-orbit .glow{opacity:1}
+/* ④ 播放进度：亮暗由 canvas 按歌曲进度画，暂停时整个类会切回待机模式 */
+body.ballmode.glowon.g-progress .glow{opacity:1}
 .ball{
-  width:40px;height:40px;border-radius:50%;cursor:grab;overflow:hidden;
+  width:40px;height:40px;border-radius:50%;cursor:grab;overflow:visible;
   background:#140F09;border:0;
   box-shadow:0 5px 14px -5px rgba(0,0,0,.8),0 0 8px rgba(240,169,59,.16);
-  display:flex;align-items:center;justify-content:center;flex:0 0 auto;position:relative;
+  display:flex;align-items:center;justify-content:center;flex:0 0 auto;position:relative;z-index:1;
   user-select:none;
 }
-.ball img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;transform:scale(1)}
+/* 圆形靠图片自己裁：球容器不能再 overflow:hidden——
+   光效画布是被 2 倍位图缩下来贴进去的独立合成层，父级一旦带圆角裁切，
+   WebView2 的合成遮罩会整体错开半个像素，表现就是某一边的光被吃掉一块。 */
+.ball img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;
+  border-radius:50%;
+  transform:scale(1);
+  position:relative;z-index:1}
 .ball:active{cursor:grabbing}
 .ball span{pointer-events:none}
 
@@ -633,6 +660,18 @@ body.ballmode .win{display:none}
 .srcgrid .opt.dead{color:#6A5E4F;border-style:dashed}
 .icobtn.ballbtn{color:#F1EADC}
 .icobtn.ballbtn:hover{color:#FFFFFF}
+
+/* 本地音频进度带：放导入进来的本地歌时才出现，占主界面下半部分一行 */
+.locprog{display:none;align-items:center;gap:6px;margin:2px 0 0;padding:5px 8px;
+  border-radius:7px;background:rgba(28,23,16,.72);border:1px solid rgba(240,169,59,.26)}
+.locprog.on{display:flex}
+.lpname{font-family:var(--ui);font-size:9.5px;color:#C9B99C;max-width:38%;flex:0 0 auto;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lprail{flex:1;min-width:0;height:4px;border-radius:2px;background:rgba(233,222,197,.14);overflow:hidden}
+.lprail i{display:block;height:100%;width:0;border-radius:2px;
+  background:linear-gradient(90deg,#F0A93B,#FFD98A);box-shadow:0 0 8px rgba(240,169,59,.55);
+  transition:width .2s linear}
+.lptime{font-family:var(--mono);font-size:8.5px;color:#8C7C64;flex:0 0 auto}
 
 /* 右滑返回：跟手拖拽 + 回弹 */
 .swipeDragging{transition:none !important;box-shadow:-16px 0 30px -14px rgba(0,0,0,.72) !important}
@@ -974,6 +1013,13 @@ body[data-gbtn="1"] .favSearch{border-color:rgba(255,255,255,calc(.24 * var(--gb
         <div class="knob" id="knob"></div>
       </div>
       <div class="tc"><b id="cur">00:00</b><span id="dur">00:00</span></div>
+    </div>
+
+    <!-- 本地音频进度：只在放导入进来的本地歌时出现（球模式下整窗隐藏，它也跟着没了） -->
+    <div class="locprog" id="locProg">
+      <span class="lpname" id="locProgName">—</span>
+      <span class="lprail"><i id="locProgFill"></i></span>
+      <span class="lptime" id="locProgTime">00:00 / 00:00</span>
     </div>
 
     <!-- 控制台：音量 · 上一首 · 播放 · 下一首 · 模式 · 倍速 -->
@@ -1342,6 +1388,14 @@ body[data-gbtn="1"] .favSearch{border-color:rgba(255,255,255,calc(.24 * var(--gb
       <button class="opt" id="autoBootSw" data-on="0" style="min-width:56px">关闭</button>
       <span class="tip2" id="autoBootTip">开启后随 Windows 启动，系统「设置 → 应用 → 启动」里能看到 Bonfire。</span>
     </div>
+    <div class="setrow" style="margin-top:3px">
+      <button class="opt" id="islandSwitch" data-on="1" style="min-width:96px">岛仔联动</button>
+      <span class="tip2" id="islandTip">音频与岛仔联动</span>
+    </div>
+    <div class="setrow" style="margin-top:3px">
+      <button class="opt" id="ballSpaceSw" data-on="1" style="min-width:56px">开启</button>
+      <span class="tip2" id="ballSpaceTip">缩成悬浮球后，鼠标停在球上直接按空格＝播放/暂停，不用先回主界面。</span>
+    </div>
 
     <div class="setlab" id="cbgLab">窗口 · 关闭</div>
     <div class="setrow">
@@ -1429,6 +1483,29 @@ body[data-gbtn="1"] .favSearch{border-color:rgba(255,255,255,calc(.24 * var(--gb
       </div>
     </div>
     <div class="tip2" id="roundTip">整窗四角裁圆，像 iPhone 下拉菜单那种；往右拉越圆。</div>
+
+    <div class="setrow" style="margin-top:9px">
+      <button class="opt" id="glowSwitch" data-on="1" style="min-width:56px">开启</button>
+      <span class="tip2" id="glowTip">悬浮球外面那一圈光。开着的时候球会大一圈，光就画在球和窗口边之间。</span>
+    </div>
+    <div class="setrow" style="margin-top:3px">
+      <button class="opt" id="glowModePulse" style="min-width:72px">间接闪烁</button>
+      <button class="opt" id="glowModeSteady" style="min-width:72px">持续闪烁</button>
+      <button class="opt" id="glowModeOrbit" style="min-width:72px">旋转减亮</button>
+    </div>
+    <div class="tip2">上面三个挑一个当待机：间接闪烁＝亮一下歇一下；持续闪烁＝一直亮着小幅呼吸；旋转减亮＝一圈光绕着球转，转到哪一段哪一段就暗下去。</div>
+    <div class="setrow" style="margin-top:6px">
+      <button class="opt" id="glowModeBar" style="min-width:104px">播放进度</button>
+      <button class="opt" id="glowBarLit" style="min-width:88px">亮部跑进度</button>
+      <button class="opt" id="glowBarDim" style="min-width:88px">暗部跑进度</button>
+    </div>
+    <div class="tip2" id="glowBarTip">「播放进度」是额外叠加的开关：开着的时候，一播放那圈光就变成进度条（播到哪儿亮到哪儿）；一暂停就自动回到上面选的待机方式，等再播放又接着跑进度。待机时光效总开关关着的话，就什么都不显示。</div>
+    <div class="bgrow">
+      <label><span>主色</span><input type="color" id="glowC1" value="#F0A93B"></label>
+      <label><span>副色</span><input type="color" id="glowC2" value="#FFD98A"></label>
+      <button class="clr" id="glowReset">默认色</button>
+    </div>
+    <div class="tip2">两个颜色一起绕着圈铺开，就是双色；想单色就把两个调成一样。</div>
 
     <div class="setlab" id="lyrLab">歌词</div>
     <div class="setrow">
@@ -1521,6 +1598,7 @@ body[data-gbtn="1"] .favSearch{border-color:rgba(255,255,255,calc(.24 * var(--gb
 <!-- ===== 悬浮球（.win 之外，缩球时整窗只剩它） ===== -->
 <div class="ballLayer" id="ballLayer">
   <div class="ball" id="ball" role="button" tabindex="0" title="点一下回到主页面">
+    <canvas class="glow" id="ballGlow" width="160" height="160"></canvas>
     <img id="ballIco" alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAABBc0lEQVR42u2995ud13UeusreXztlKnohCRCkSMpikUjRli0njpL8EMuxE988+eXm70uxc+PcWLF9nTgusgopUqIoNhAkiF6mnDnta3uvdX/YZwYAiwiAJObMYL+cBwDxzAzOnG+/q757LVzuFxAR8bCC4lsQEQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRAREQkQEREJEBERCRARcfcw8S34qpElt95kIkDc/h8FAAC8888KoqA6+5SqcfENjATYM7CGATQcX1VQAFGtWpn9DagqiGx/9seOPigoICIiEALMmIKIgIiEs09DwNb5+FZHAswLEkNEhAgIgLhz7sF7EFUv4LyIKgJ4hdap+O1Tj5/wAwKAYA0xARIQIBMwoyEgAkIkBERMjAn/ihdt2kiGLwRc7hfxXbhvS68AIiAKIioKouEvVQFnhxwBcWb/iTFhYsSZl8Bb31ABKMQ/oq2Al/BtABR1+5MREEGREAEJAyUAt4kB0TNED/BVg5kYkXkWkIhC61U81M7XDrwoyMy0M6M1lBrqZNQviBlVoZPS4aWknxPAxwMhFWBGRpjW/sbQDUvfOvWiVaNlLZPaV426QLXwRYyWMbGYEBpGJiDAhI0XdarOSXxY0QN8ySZfAVRVRJ0HLyAqCqiqqIikhilPKLGYWcoT7OVcZNRLzWKXV/rGMopCN6WjK8lihwHAf4IA4RyPK3990G5NfevUeR1XfjSVzYkbTv24kqqRqpW60WkjjROR7bwBlAGJZiETISBCG2kQPcAXNflEzGgYEUEFnIfG67SWtlUABcI8pX6HV7rm0KI9vmJXF+xKz/YLXO7Zbk69zPRz6uVsGFTBEHZythYhBEh6qxCtEoIlcF6njXdORVUEprVOKz+q/NbEb4z9qPRbE7c+8hfXmuuDZm3LDaZuOPXeaXALeUI5oTHIBAkbpyAikQnRA9yfyVcV8Aoi6kS9B1UghMRgmlAno36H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">
   </div>
 </div>
@@ -1657,11 +1735,14 @@ var el = {};
     "optIsoSeg","sysStat","ifeoExe","btnIfeo","btnIfeoClear","ifeoStat",
     "devSel","devStat","btnDevRead","btnDevRestore","btnElev","optMsiSeg","optDevPrioSeg","optDevAffSeg",
     "accStat","optAccSeg","gameStat","btnGameScan","btnGameClean","rtssStat","rtssFps","btnRtss",
-    "btnRtssOff","btnRtssGet","lyrLab","lyrSwitch","lyrTip","lyrOffBack","lyrOffZero","lyrOffFwd","lyrOffVal","lyrOffTip","locLab","locCopy","locLink","locTip","locClear",
+    "btnRtssOff","btnRtssGet","lyrLab","lyrSwitch","lyrTip","lyrOffBack","lyrOffZero","lyrOffFwd","lyrOffVal","lyrOffTip","islandLab","islandSwitch","islandTip","locLab","locCopy","locLink","locTip","locClear",
  "locCount","locPanel","locClose","locList","locPanelCount","locTitleTxt","locFolder",
  "covSwitch","covTip",
  "covPanel","covBody","covClose","covSkip","covAllSkip","covAllFirst","covCount","covTitleTxt",
- "drawerSwitch","drawerTip","autoBootSw","autoBootTip"].forEach(function(k){ el[k] = document.getElementById(k); });
+ "drawerSwitch","drawerTip","autoBootSw","autoBootTip",
+ "ballGlow","glowSwitch","glowModePulse","glowModeSteady","glowModeOrbit","glowC1","glowC2","glowTip","glowReset",
+ "glowModeBar","glowBarLit","glowBarDim","glowBarTip","ballSpaceSw","ballSpaceTip",
+ "locProg","locProgFill","locProgName","locProgTime"].forEach(function(k){ el[k] = document.getElementById(k); });
 
 window.__err = "";
 window.onerror = function(m, s, l){
@@ -3723,6 +3804,8 @@ function importLocal(mode, folder){
   var q = "/local/import?mode=" + (mode === "link" ? "link" : "copy")
         + (folder ? "&folder=1" : "")
         + (folder && foldMode() ? "&asfolder=1" : "");
+  paintImpProg({on:true, total:0, done:0});
+  impWatch();
   fetch(q, {cache:"no-store"})
     .then(function(r){ return r.json(); })
     .then(function(d){
@@ -3746,7 +3829,10 @@ function importLocal(mode, folder){
       toast(msg.length ? msg.join(" · ") : "这次没选中能导入的文件");
       if(added.length && covOn()) openCov(added);
     })
-    .catch(function(){ if(btn) btn.disabled = false; toast("导入失败，请重试"); });
+    .catch(function(){ if(btn) btn.disabled = false;
+      clearInterval(impTimer); impTimer = 0;
+      if(el.locProg) el.locProg.classList.remove("on");
+      toast("导入失败，请重试"); });
 }
 /* 收藏 / 导入两个列表互斥：点「我的导入」时收藏先往右滑回去，导入再从右边滑进来；
    点「我的收藏」反过来。半透明或全透明时也不会两块糊在一起。 */
@@ -3810,38 +3896,43 @@ if(el.covAllSkip) el.covAllSkip.addEventListener("click", function(){
   covPos = covQueue.length;
   renderCov();
 });
-/* 全选第一个：整批自动搜歌名，谁搜到了就用搜索结果的第 1 张当封面 */
+/* 全选第一个：先把配封面面板从左往右滑出去，再在后台闷头配，
+   配完整批再吭一声，中间不挡着看列表 */
+function covPanelOut(){
+  if(!el.covPanel) return;
+  el.covPanel.classList.add("covOut");
+  setTimeout(function(){
+    if(!el.covPanel) return;
+    el.covPanel.classList.remove("show");
+    el.covPanel.classList.remove("covOut");
+    el.covPanel.setAttribute("aria-hidden", "true");
+  }, 360);
+}
 function covAutoFirst(){
   if(covBusy){ toast("正在配，等这批配完"); return; }
   var todo = covQueue.slice(covPos);
   if(!todo.length){ toast("这批已经配完了"); return; }
-  var i = 0, hit = 0, miss = 0, done = 0;
+  var total = todo.length;
+  var i = 0, hit = 0, miss = 0;
   covBusy = true;
-  function tally(){
-    if(el.covCount){
-      var shown = Math.min(covQueue.length, covPos + done);
-      el.covCount.textContent = shown + "/" + covQueue.length;
-    }
-  }
+  covPanelOut();                     /* 滑出去，后面全在后台跑 */
   function step(){
     if(i >= todo.length){
       covBusy = false;
       covDone += hit;
       covPos = covQueue.length;
-      if(el.covCount) el.covCount.textContent = covQueue.length + "/" + covQueue.length;
-      var h0 = document.getElementById("covHint");
-      if(h0) h0.textContent = "";
-      renderCov();
+      renderLocList(); renderFavList();
+      if(hit) toast("后台配好 " + hit + " 张封面" + (miss ? ("，" + miss + " 首没搜到") : ""));
+      else toast("这 " + total + " 首都没搜到封面");
+      covQueue = []; covPos = 0; covDone = 0;
       return;
     }
-    var r = todo[i]; i++; done = i;
-    var hint = document.getElementById("covHint");
-    if(hint) hint.textContent = "自动配封面… " + i + "/" + todo.length + "（" + r.name + "）";
+    var r = todo[i]; i++;
     fetch("/cover/search?q=" + encodeURIComponent(covQueryOf(r)), {cache: "no-store"})
       .then(function(x){ return x.json(); })
       .then(function(d){
         var first = (d && d.rows && d.rows[0]) || null;
-        if(!first){ miss++; tally(); step(); return null; }
+        if(!first){ miss++; step(); return null; }
         return fetch("/local/cover?id=" + r.id + "&url=" + encodeURIComponent(first.cover), {cache: "no-store"})
           .then(function(x){ return x.json(); })
           .then(function(dd){
@@ -3857,10 +3948,10 @@ function covAutoFirst(){
             }else{
               miss++;
             }
-            tally(); step();
+            step();
           });
       })
-      .catch(function(){ miss++; tally(); step(); });
+      .catch(function(){ miss++; step(); });
   }
   step();
 }
@@ -4155,6 +4246,250 @@ setTimeout(function(){
   }, true);
 })();
 /* ================= 悬浮球 ================= */
+/* ---------- 球外面那圈光：模式 + 双色都存本机 ---------- */
+var GLOW_KEY = "film.glow.v1";
+/* 三选一的"待机模式"（闪烁/长亮/旋转减亮）+ 一个"播放进度"附加开关：
+   播放时进度接管那圈光，一暂停就退回待机模式自己转 */
+var GLOW_DEF = { on: 1, mode: "pulse", c1: "#F0A93B", c2: "#FFD98A",
+                 bar: 0, puse: "lit" };
+function glowCfg(){
+  var d = { on: GLOW_DEF.on, mode: GLOW_DEF.mode, c1: GLOW_DEF.c1, c2: GLOW_DEF.c2,
+            bar: GLOW_DEF.bar, puse: GLOW_DEF.puse };
+  try{
+    var raw = localStorage.getItem(GLOW_KEY);
+    if(raw){
+      var o = JSON.parse(raw) || {};
+      if(typeof o.on === "number") d.on = o.on ? 1 : 0;
+      if(o.mode === "pulse" || o.mode === "steady" || o.mode === "orbit") d.mode = o.mode;
+      if(o.bar !== undefined) d.bar = o.bar ? 1 : 0;
+      if(o.mode === "progress"){
+        /* 上一版把"播放进度"当成了第四个模式：迁移成 附加开关 + 原来的待机模式 */
+        d.bar = 1;
+        d.mode = (o.idle === "pulse" || o.idle === "steady" || o.idle === "orbit") ? o.idle : "pulse";
+      }
+      if(o.puse === "lit" || o.puse === "dim") d.puse = o.puse;
+      if(/^#[0-9a-fA-F]{6}$/.test(o.c1 || "")) d.c1 = o.c1;
+      if(/^#[0-9a-fA-F]{6}$/.test(o.c2 || "")) d.c2 = o.c2;
+    }
+  }catch(e){}
+  return d;
+}
+function glowSave(c){
+  try{ localStorage.setItem(GLOW_KEY, JSON.stringify(c)); }catch(e){}
+}
+/* 光是在球自己身上画的（窗口还是 40×40 的圆），所以关掉 / 暗下去的时候
+   球的形状、大小、阴影跟以前一模一样，看不出多出一圈东西 */
+function glowPad(){ return 0; }
+/* ---------- 光效画布：4 倍尺寸绘制 + 浏览器降采样 ---------- */
+/* glowNow 是配置的内存副本：旋转模式每帧都要重画，绝不能每帧去读 localStorage */
+var GLOW_S = 4, glowAng = 0, glowRaf = 0, glowLast = 0;
+var glowNow = { on: 1, mode: "pulse", c1: "#F0A93B", c2: "#FFD98A", bar: 0, puse: "lit" };
+/* 扇形切片铺一层环带：a0→a1 之外完全不画，alpha 控制这一段有多亮 */
+function glowSector(ctx, C, a0, a1, alpha){
+  if(a1 - a0 <= 0.0002) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.beginPath(); ctx.moveTo(C, C); ctx.arc(C, C, C, a0, a1); ctx.closePath(); ctx.clip();
+  ctx.beginPath(); ctx.arc(C, C, C, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function glowPaint(){
+  var cv = el.ballGlow;
+  if(!cv || !cv.getContext) return;
+  var c = glowNow;
+  var S = 40 * GLOW_S, C = S / 2;
+  if(cv.width !== S || cv.height !== S){ cv.width = S; cv.height = S; }
+  var ctx = cv.getContext("2d");
+  ctx.globalCompositeOperation = "source-over";
+  ctx.clearRect(0, 0, S, S);
+  if(!c.on) return;
+  /* 环带：内侧 82% 起透出，90% 副色，94.5% 主色，98.8% 完全化掉。
+     外缘留 1.2% 透明，正好不碰窗口的圆形裁切边，所以不会有黑边或缺角。 */
+  var g = ctx.createRadialGradient(C, C, 0, C, C, C);
+  g.addColorStop(0.000, "rgba(0,0,0,0)");
+  g.addColorStop(0.820, "rgba(0,0,0,0)");
+  g.addColorStop(0.900, c.c2);
+  g.addColorStop(0.945, c.c1);
+  g.addColorStop(0.988, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  /* 播放进度是附加开关：只有"开着进度 + 正在播"才按进度画，一暂停就退回待机模式 */
+  if(c.bar && state.playing){
+    var p = 0;
+    try{
+      if(audio && isFinite(audio.duration) && audio.duration > 0){
+        p = audio.currentTime / audio.duration;
+      }
+    }catch(e){}
+    p = Math.max(0, Math.min(1, p));
+    var TOP = -Math.PI / 2;              /* 进度从 12 点钟方向开始，顺时针走 */
+    var END = TOP + Math.PI * 2;
+    var head = TOP + Math.PI * 2 * p;    /* 进度头 */
+    var SOFT = 0.105;                    /* 6° 软边，40px 上约 2px，不切硬茬 */
+    ctx.beginPath(); ctx.arc(C, C, C, 0, Math.PI * 2); ctx.fill();
+    /* 剩下的那段整体压到 30%：用 destination-out 擦掉 70%，
+       这样"还没播的"和"已经播的"是同一圈光，只是明暗不同 */
+    ctx.globalCompositeOperation = "destination-out";
+    var i, a, e2, sw;
+    if(c.puse === "dim"){
+      /* 暗部跑进度：播过的那段（12 点→进度头）变暗 */
+      e2 = Math.max(TOP, head - SOFT);
+      sw = Math.min(SOFT, (e2 - TOP) * 0.5);
+      if(e2 > TOP) glowSector(ctx, C, TOP, e2 - sw > TOP ? e2 - sw : TOP, 0.70);
+      for(i = 0; i < 4; i++){
+        a = 0.70 * (1 - (i + 1) / 4);
+        if(a > 0.001) glowSector(ctx, C, e2 - sw + sw * i / 4, e2 - sw + sw * (i + 1) / 4, a);
+      }
+    }else{
+      /* 亮部跑进度：没播的那段（进度头→12 点）压暗 */
+      a = Math.max(head, TOP);
+      sw = Math.min(SOFT, (END - a) * 0.5);
+      if(a + sw < END) glowSector(ctx, C, a + sw, END, 0.70);
+      for(i = 0; i < 4; i++){
+        glowSector(ctx, C, a + sw * i / 4, a + sw * (i + 1) / 4, 0.70 * (i + 1) / 4);
+      }
+    }
+    ctx.globalCompositeOperation = "source-over";
+    return;
+  }
+  ctx.beginPath(); ctx.arc(C, C, C, 0, Math.PI * 2); ctx.fill();
+  /* 旋转减亮：一圈锥形明暗，转到哪儿哪儿暗下去 */
+  var mode = c.mode;
+  if(mode === "orbit" && ctx.createConicGradient){
+    ctx.globalCompositeOperation = "destination-in";
+    var cg = ctx.createConicGradient(glowAng, C, C);
+    cg.addColorStop(0.00, "rgba(0,0,0,1)");
+    cg.addColorStop(0.13, "rgba(0,0,0,0.15)");
+    cg.addColorStop(0.34, "rgba(0,0,0,0.15)");
+    cg.addColorStop(0.47, "rgba(0,0,0,1)");
+    cg.addColorStop(1.00, "rgba(0,0,0,1)");
+    ctx.fillStyle = cg; ctx.fillRect(0, 0, S, S);
+    ctx.globalCompositeOperation = "source-over";
+  }
+}
+function glowLoop(ts){
+  glowRaf = 0;
+  if(!state.ball) return;
+  var c = glowNow;
+  if(!c.on) return;
+  /* 播放进度是附加开关，暂停时不算，loop 要跟着回到待机模式（旋转减亮还得继续转） */
+  var eff = (c.bar && state.playing) ? "progress" : c.mode;
+  var need = (eff === "orbit") || (eff === "progress");
+  if(!need) return;
+  if(!glowLast) glowLast = ts;
+  var dt = ts - glowLast;
+  /* 限到 30fps：跨一圈 3.3 秒，30fps 完全看不出卡顿，
+     但少一半重绘，弱机上挂一整天也不烫 */
+  if(dt < 33){ glowRaf = requestAnimationFrame(glowLoop); return; }
+  glowLast = ts;
+  if(dt > 120) dt = 33;
+  if(eff === "orbit"){
+    glowAng += dt * 0.0019;
+    if(glowAng > Math.PI * 2) glowAng -= Math.PI * 2;
+  }
+  glowPaint();
+  glowRaf = requestAnimationFrame(glowLoop);
+}
+function glowKick(){
+  if(glowRaf || !state.ball) return;
+  var c = glowNow;
+  if(!c.on) return;
+  var eff = (c.bar && state.playing) ? "progress" : c.mode;
+  if(eff !== "orbit" && eff !== "progress") return;
+  glowLast = 0;
+  glowRaf = requestAnimationFrame(glowLoop);
+}
+function glowStop(){
+  if(glowRaf){ cancelAnimationFrame(glowRaf); glowRaf = 0; }
+}
+/* 球模式光效的"实际生效模式"：进度条模式在暂停时退回待机模式，
+   靠切 body 上的 class 让它继承那套 CSS 呼吸动画 */
+function glowSync(){
+  var b = document.body, c = glowNow;
+  b.classList.remove("g-pulse"); b.classList.remove("g-steady");
+  b.classList.remove("g-orbit"); b.classList.remove("g-progress");
+  /* 暂停时进度不接管，身体上挂的就是待机模式那套 CSS 呼吸 */
+  var eff = (c.bar && state.playing) ? "progress" : c.mode;
+  b.classList.add("g-" + eff);
+  glowPaint();
+  if(c.on && (eff === "orbit" || eff === "progress")){ glowKick(); }
+  else { glowStop(); }
+}
+function paintGlow(){
+  var c = glowCfg(), b = document.body;
+  glowNow = c;
+  b.classList.toggle("glowon", !!c.on);
+  if(el.ballGlow){
+    el.ballGlow.style.setProperty("--g1", c.c1);
+    el.ballGlow.style.setProperty("--g2", c.c2);
+  }
+  glowSync();
+  if(el.glowSwitch){
+    el.glowSwitch.dataset.on = c.on ? "1" : "0";
+    el.glowSwitch.textContent = c.on ? "开启" : "关闭";
+    el.glowSwitch.classList.toggle("on", !!c.on);
+  }
+  [["glowModePulse","pulse"],["glowModeSteady","steady"],["glowModeOrbit","orbit"]].forEach(function(p){
+    var n = el[p[0]];
+    if(!n) return;
+    n.classList.toggle("on", c.mode === p[1]);
+    n.dataset.on = c.mode === p[1] ? "1" : "0";
+  });
+  /* "播放进度"是附加开关，跟上面三选一互不冲突 */
+  if(el.glowModeBar){
+    el.glowModeBar.classList.toggle("on", !!c.bar);
+    el.glowModeBar.dataset.on = c.bar ? "1" : "0";
+    el.glowModeBar.textContent = c.bar ? "播放进度：开" : "播放进度";
+  }
+  if(el.glowBarTip) el.glowBarTip.style.opacity = c.bar ? "1" : ".45";
+  [["glowBarLit","lit"],["glowBarDim","dim"]].forEach(function(p){
+    var n = el[p[0]];
+    if(!n) return;
+    n.classList.toggle("on", c.puse === p[1]);
+    n.dataset.on = c.puse === p[1] ? "1" : "0";
+  });
+  if(el.glowC1) el.glowC1.value = c.c1;
+  if(el.glowC2) el.glowC2.value = c.c2;
+}
+function glowSet(patch){
+  var c = glowCfg();
+  for(var k in patch){ if(patch.hasOwnProperty(k)) c[k] = patch[k]; }
+  glowSave(c);
+  paintGlow();
+  /* 缩成球的时候改设置，窗口那圈留白要立刻重算，不然光会被裁掉 */
+  if(state.ball) setBall(true);
+}
+if(el.glowSwitch) el.glowSwitch.addEventListener("click", function(){
+  var c = glowCfg();
+  glowSet({ on: c.on ? 0 : 1 });
+  toast(c.on ? "球外那圈光关掉了" : "球外那圈光开了");
+});
+[["glowModePulse","pulse","间接闪烁"],["glowModeSteady","steady","持续闪烁"],
+ ["glowModeOrbit","orbit","旋转减亮"]].forEach(function(p){
+  if(!el[p[0]]) return;
+  el[p[0]].addEventListener("click", function(){
+    glowSet({ mode: p[1] });   /* 只换待机模式，播放进度的附加开关不动 */
+    toast(p[2]);
+  });
+});
+if(el.glowModeBar) el.glowModeBar.addEventListener("click", function(){
+  var c = glowCfg();
+  glowSet({ bar: c.bar ? 0 : 1 });
+  toast(c.bar ? "播放时那圈光不跟进度了" : "播放时那圈光会跟着进度走");
+});
+[["glowBarLit","lit","亮部跑进度"],["glowBarDim","dim","暗部跑进度"]].forEach(function(p){
+  if(!el[p[0]]) return;
+  el[p[0]].addEventListener("click", function(){
+    glowSet({ puse: p[1] });
+    toast(p[2]);
+  });
+});
+if(el.glowC1) el.glowC1.addEventListener("input", function(){ glowSet({ c1: el.glowC1.value }); });
+if(el.glowC2) el.glowC2.addEventListener("input", function(){ glowSet({ c2: el.glowC2.value }); });
+if(el.glowReset) el.glowReset.addEventListener("click", function(){
+  glowSet({ c1: GLOW_DEF.c1, c2: GLOW_DEF.c2 });
+  toast("光效配色回默认了");
+});
+
 function setBallFeat(on, quiet){
   state.ballFeat = !!on;
   try{ localStorage.setItem(BALL_KEY, on ? "1" : "0"); }catch(e){}
@@ -4177,9 +4512,32 @@ function setBall(on){
     if(state.ball) closeFav();
   }catch(e){}
   if(!shellOn) return;
+  var gp = glowPad();
+  if(state.ball){
+    bsLast = -1;
+    glowSync();
+    /* 进球态立刻对齐一次计数：否则第一下空格会被当成"初始化基线"整个吞掉，
+       表现就是"刚缩成球时按空格没反应，得开关一次开关才好" */
+    fetch("/ballspace", {cache:"no-store"}).then(function(r){ return r.json(); })
+      .then(function(o){ if(o && bsLast < 0) bsLast = o.hit | 0; }).catch(function(){});
+  } else { glowStop(); }
   fetch("/ball?on=" + (state.ball ? 1 : 0) + "&w=" + (state.ball ? 40 : 0) +
-        "&h=" + (state.ball ? 40 : 0), {cache:"no-store"}).catch(function(){});
+        "&h=" + (state.ball ? 40 : 0) + "&pad=" + (state.ball ? gp : 0), {cache:"no-store"}).catch(function(){});
+  if(state.ball) setTimeout(glowDiag, 700);
   if(!state.ball) setTimeout(syncHeight, 260);
+}
+/* 临时自检：把球和光效画布的真机几何回填给外壳，用来查"某一边光被吃掉" */
+function glowDiag(){
+  try{
+    var cv = el.ballGlow; if(!cv || !cv.getBoundingClientRect) return;
+    var r = cv.getBoundingClientRect(), br = el.ball.getBoundingClientRect();
+    fetch("/glowdiag?d=" + encodeURIComponent(JSON.stringify({
+      dpr: window.devicePixelRatio, iw: innerWidth, ih: innerHeight,
+      bitmap: cv.width + "x" + cv.height, cssbox: cv.clientWidth + "x" + cv.clientHeight,
+      cv: [r.left, r.top, r.width, r.height], ball: [br.left, br.top, br.width, br.height],
+      balloff: el.ball.offsetWidth + "x" + el.ball.offsetHeight
+    })), {cache:"no-store"}).catch(function(){});
+  }catch(e){}
 }
 if(el.btnBall) el.btnBall.addEventListener("click", function(){ setBall(true); });
 if(el.ballSwitch) el.ballSwitch.addEventListener("click", function(){ setBallFeat(!state.ballFeat); });
@@ -4220,8 +4578,49 @@ window.__ballForceOff = function(){
   setTimeout(syncHeight, 260);
 };
 el.ball && el.ball.addEventListener("keydown", function(e){
-  if(e.key === "Enter" || e.key === " ") setBall(false);
+  /* 空格已经改成"球上悬浮＝播放/暂停"了，这里只留 Enter 还原 */
+  if(e.key === "Enter") setBall(false);
 });
+
+/* ---------- 球态空格键：光标停在球上按空格＝播放/暂停 ---------- */
+/* 球窗缩到 40×40 又常置顶不激活，键盘焦点根本不在页面上，
+   前端收 keydown 收不到；所以由外壳用 GetAsyncKeyState 盯着光标+空格，
+   这里只管每 140ms 去问一次"有没有按过"。 */
+var BALLSPACE_KEY = "film.ballspace.v1";
+var bsTimer = 0, bsLast = -1;
+state.ballSpace = (function(){
+  try{ var v = localStorage.getItem(BALLSPACE_KEY); return v === null ? 1 : (v === "1" ? 1 : 0); }
+  catch(e){ return 1; }
+})();
+function ballSpacePaint(){
+  if(!el.ballSpaceSw) return;
+  el.ballSpaceSw.dataset.on = state.ballSpace ? "1" : "0";
+  el.ballSpaceSw.textContent = state.ballSpace ? "开启" : "关闭";
+  el.ballSpaceSw.classList.toggle("on", !!state.ballSpace);
+}
+function togglePlayPause(){
+  if(!audio) return;
+  if(audio.paused){ attemptPlay(); } else { audio.pause(); }
+}
+function ballSpacePoll(){
+  if(!state.ball || !state.ballSpace || !shellOn) return;
+  fetch("/ballspace", {cache:"no-store"}).then(function(r){ return r.json(); }).then(function(o){
+    if(!o) return;
+    var h = o.hit | 0;
+    /* 基线还没建好就按了空格：照样放行，别把这一下吃掉 */
+    if(bsLast < 0){ bsLast = h; if(h > 0) togglePlayPause(); return; }
+    if(h !== bsLast){ bsLast = h; togglePlayPause(); }
+  }).catch(function(){});
+}
+bsTimer = setInterval(ballSpacePoll, 140);
+if(el.ballSpaceSw) el.ballSpaceSw.addEventListener("click", function(){
+  state.ballSpace = state.ballSpace ? 0 : 1;
+  try{ localStorage.setItem(BALLSPACE_KEY, state.ballSpace ? "1" : "0"); }catch(e){}
+  ballSpacePaint();
+  toast(state.ballSpace ? "球上按空格就能停/放了" : "球上空格键关掉了");
+});
+ballSpacePaint();
+paintGlow();   /* 光效：开关 / 模式 / 双色，开机先按存下来的画一遍 */
 
 /* ================= 音源：7 项渲染 + 服务端检索 ================= */
 function renderSrcOpts(){
@@ -4249,6 +4648,46 @@ function paintMeta(){
   var s = state.srcs[state.si];
   el.meta.innerHTML = esc(r.artist || "—") + "　·　收藏 " + cli(r.collect) +
     (s ? '　·　<span class="src">' + esc(s.src) + '</span>' : "");
+  msPaint();   /* 换歌 / 换音源：同步给岛仔和 Windows「正在播放」 */
+}
+/* 导入进度带：导入本地音频时画面下半部分显示「第 n/m 首」+ 进度条；
+   跟播放进度无关。导入结束自己收起来，球模式下整窗隐藏自然也看不到。 */
+var impTimer = 0, impTicks = 0;
+function paintImpProg(d){
+  if(!el.locProg) return;
+  var on = !!(d && d.on);
+  el.locProg.classList.toggle("on", on);
+  if(!on) return;
+  var tot = d.total || 0, done = d.done || 0;
+  var p = tot ? Math.max(0, Math.min(1, done / tot)) : 0;
+  if(el.locProgFill) el.locProgFill.style.width = (p * 100).toFixed(2) + "%";
+  if(el.locProgName) el.locProgName.textContent = tot
+    ? ("导入中 " + done + "/" + tot) : "正在读取文件…";
+  if(el.locProgTime) el.locProgTime.textContent = tot
+    ? (Math.round(p * 100) + "%") : "…";
+}
+function impWatch(){
+  if(impTimer) return;
+  impTicks = 0;
+  impTimer = setInterval(function(){
+    if(++impTicks > 900){   /* 兜底：后端万一卡住，最多盯 4 分钟就收摊 */
+      clearInterval(impTimer); impTimer = 0;
+      if(el.locProg) el.locProg.classList.remove("on");
+      return;
+    }
+    fetch("/local/importstat", {cache:"no-store"})
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        paintImpProg(d);
+        if(d && d.on) return;
+        clearInterval(impTimer); impTimer = 0;
+        if(el.locProgFill) el.locProgFill.style.width = "100%";
+        if(el.locProgTime) el.locProgTime.textContent = "100%";
+        setTimeout(function(){ if(el.locProg) el.locProg.classList.remove("on"); }, 520);
+      })
+      .catch(function(){ clearInterval(impTimer); impTimer = 0;
+        if(el.locProg) el.locProg.classList.remove("on"); });
+  }, 260);
 }
 
 /* 一个歌名 -> 多个平台的可播候选：网易云 -> 酷狗直链 -> QQ音乐 */
@@ -4662,6 +5101,11 @@ function setPlaying(on){
   el.btnPlay.setAttribute("aria-label", on ? "暂停" : "播放");
   el.platter.classList.toggle("spin", on && audio.playbackRate > 0);
   el.platter.classList.toggle("playing", on);
+  /* 播放/暂停时整份重报一遍：WebView2 这边的 SMTC 有时只更新状态不更新元数据，
+     岛仔就会看着“有会话、没歌名”，重报一次最稳 */
+  if(MS) msPaint(true);
+  /* 球上的进度光效跟着播/停换脸：播放＝进度接管，暂停＝退回待机模式 */
+  try{ if(glowNow && glowNow.bar) glowSync(); }catch(e){}
 }
 
 audio.addEventListener("playing", function(){ setPlaying(true); hideHint(); });
@@ -4671,6 +5115,7 @@ audio.addEventListener("loadedmetadata", function(){
   el.dur.textContent = fmt(audio.duration);
   el.statusLine.textContent = L("playing") + " · " + (state.rows[state.idx] ? (state.idx+1) : 0) + "/" + state.rows.length;
   paintMeta();
+  msPos(true);   /* 时长出来才知道进度，这时补一次给岛仔 */
 });
 audio.addEventListener("timeupdate", function(){
   if(state.dragging) return;
@@ -4680,6 +5125,7 @@ audio.addEventListener("timeupdate", function(){
   el.cur.textContent = fmt(audio.currentTime);
   el.bar.setAttribute("aria-valuenow", Math.round(p*100));
   paintLyric(audio.currentTime);
+  msPos();   /* 进度报给岛仔，它那边的歌词才对得上嘴 */
 });
 audio.addEventListener("seeked", function(){
   /* 拖动进度条、点歌词跳句之后立刻对齐，别等下一拍 timeupdate */
@@ -4918,7 +5364,12 @@ function loadLyric(row){
   var meta = (state.lyrFollow !== false) ? (state.srcs[state.si] || {}) : {};
   var id = meta.id || (row.ids || [])[0];
   var useHash = meta.hash || row.hash || "";
-  var useKw = meta.name || row.name || "";
+  /* 歌词按「歌名」去搜：酷狗关键字里塞歌手反而搜不到；同名版本靠
+     后端先比歌名、再比时长来挑，避免拿到别人的词 */
+  var sp = msSplit(row);
+  var useKw = sp.title;
+  var useKw2 = sp.title + (sp.artist && sp.artist !== "Bonfire" ? " " + sp.artist : "");
+  var useTitle = sp.title;
   var local = null;
   /* 刚换曲的那一瞬间 audio.duration 还是上一首的，别拿它去挑歌词 */
   var same = (state.durRow === row);
@@ -4930,6 +5381,8 @@ function loadLyric(row){
   if(shellOn){
     local = fetch("/lyric?hash=" + encodeURIComponent(useHash) +
                   "&kw=" + encodeURIComponent(useKw) +
+                  "&kw2=" + encodeURIComponent(useKw2) +
+                  "&title=" + encodeURIComponent(useTitle) +
                   "&dur=" + nd, {cache:"no-store"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(d){
@@ -4945,10 +5398,17 @@ function loadLyric(row){
       .catch(function(){ return ""; });
   };
   var p = local || Promise.resolve("");
-  p.then(function(txt){
-    if(txt) return txt;
-    return remote();
-  }).then(function(txt){
+  /* 有网易云 song id 就先按 id 拿歌词（同一个 id = 同一首歌），
+     拿不到再退回按歌名搜，免得同名歌把别人的词套上来 */
+  var byId = (id && shellOn) ? fetch("/lyricid?id=" + encodeURIComponent(id), {cache:"no-store"})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){ return (d && d.lrc) || ""; })
+      .catch(function(){ return ""; }) : Promise.resolve("");
+  var chain = byId.then(function(t){
+    if(t) return t;
+    return p.then(function(txt){ return txt || remote(); });
+  });
+  chain.then(function(txt){
     if(state.rows[state.idx] !== row) return;
     var A = parseLrc(txt);
     if(!A.length){ paintLyricText("", L("noLyric"), ""); return; }
@@ -6510,6 +6970,286 @@ function loadGbtn(){
   paintGbtn();
 }
 if(el.gbtnSwitch) el.gbtnSwitch.addEventListener("click", function(){ setGbtn(!state.gbtn); });
+
+/* ============ 岛仔 / Windows「正在播放」联动（Media Session） ============
+   Bonfire 在 WebView2 里放歌，Chromium 会把网页注册的 Media Session 报给系统
+   （SMTC），岛仔这类灵动岛读的就是它。所以只要把歌名、歌手、专辑、封面、进度
+   填进去，岛仔就能显示并反控；
+   岛仔判定「是不是歌」看的是 歌手 + 专辑 都不为空（浏览器来源还会把
+   youtube / bilibili 这种专辑名当成视频），所以 album 这里固定写播放源。 */
+var MS = (typeof navigator !== "undefined" && navigator.mediaSession) ? navigator.mediaSession : null;
+var msReady = 0, msPosAt = 0, msSig = "", msBeat = 0;
+/* 只有软件自己的窗口（app.py 打开的 URL 带 tok=）才上报给系统。
+   否则在普通浏览器里顺手打开 8777 听歌，也会抢走「正在播放」，
+   岛仔就显示浏览器那一首，跟软件里在放的对不上。 */
+var MS_IN_APP = /(\?|&)tok=/.test(location.search);
+function islandOn(){ return !!state.island && MS_IN_APP; }
+/* 文件名/列表里的「A - B」拆开：岛仔按 歌名+歌手 去搜歌词，
+   整串当歌名就搜不到，表现就是歌名、歌词全都对不上。
+   难点是本地曲库格式不统一：既有「歌手 - 歌名」，也有「歌名 - 歌手」。
+   这里用整库出现次数统计：同一段文字在别的歌左边反复出现，它就是歌手；
+   再退化为「一边是英文/数字、一边是中文，英文那侧更像歌手」。 */
+var msHintMap = null, msHintN = -1;
+function msHints(){
+  var all = state.rowsAll || [];
+  if(msHintMap && msHintN === all.length) return msHintMap;
+  var m = {}, i, parts, left;
+  for(i = 0; i < all.length; i++){
+    var nm = String((all[i] && all[i].name) || "").replace(/\.(mp3|flac|m4a|wav|ogg|ape|aac|wma)$/i, "").trim();
+    parts = nm.split(/\s+[-–—]\s+/);
+    if(parts.length < 2) continue;
+    left = parts[0].trim().toLowerCase();
+    if(left) m[left] = (m[left] || 0) + 1;
+  }
+  msHintMap = m;
+  msHintN = all.length;
+  return m;
+}
+function msLatin(s){ return /^[\x20-\x7E]+$/.test(s) && !/[0-9]{4,}/.test(s); }
+function msSplit(r){
+  var name = String((r && r.name) || "").replace(/\.(mp3|flac|m4a|wav|ogg|ape|aac|wma)$/i, "").trim();
+  var artist = String((r && r.artist) || "").trim();
+  if(/^(本地歌曲|网上直链|—|-)$/.test(artist)) artist = "";
+  var parts = name.split(/\s+[-–—]\s+/);
+  if(parts.length >= 2 && parts[0].length <= 24){
+    var rest = parts.slice(1).join(" - ").trim();
+    if(!artist){
+      var hint = msHints();
+      var sL = hint[parts[0].toLowerCase()] || 0;
+      var sR = hint[rest.toLowerCase()] || 0;
+      var rightIsArtist = sR > sL || (sR === sL && msLatin(rest) && !msLatin(parts[0]));
+      if(rightIsArtist){ artist = rest; name = parts[0].trim(); }
+      else { artist = parts[0].trim(); name = rest; }
+    }else{
+      name = rest;
+    }
+  }
+  var orig = artist.match(/原唱\s*[：:]?\s*([^\s·]+)/);
+  if(orig) artist = orig[1];
+  artist = artist.split("　·　")[0].split(" · ")[0].split(" / ")[0].replace(/^原唱\s*/, "").trim();
+  name = name.replace(/[（(]\s*(live|现场版|翻唱|cover|remix|伴奏)[^）)]*[）)]/ig, "").trim();
+  if(!name) name = "Bonfire";
+  if(!artist) artist = "Bonfire";
+  return { title: name, artist: artist };
+}
+function msAlbum(r){
+  var s = state.srcs[state.si];
+  var a = (r && r.local) ? "本地歌曲" : (s && s.src) ? String(s.src) : "Bonfire";
+  if(/^(youtube|bilibili|抖音|哔哩哔哩|video|unknown)$/i.test(a)) a = "Bonfire";
+  return a;
+}
+function msArtwork(r){
+  var out = [];
+  if(r && r.cover) out.push({ src: String(r.cover), sizes: "512x512", type: "" });
+  out.push({ src: location.origin + "/app.ico", sizes: "256x256", type: "image/x-icon" });
+  return out;
+}
+function msHandlers(){
+  if(!MS || msReady) return;
+  msReady = 1;
+  var act = function(name, fn){ try{ MS.setActionHandler(name, fn); }catch(e){} };
+  var wake = function(){
+    if(!islandOn()) return;
+    if(audio.paused){
+      if(!audio.src) playRow(state.idx, true);
+      else attemptPlay();
+    }
+  };
+  act("play", wake);
+  act("pause", function(){ if(islandOn()) audio.pause(); });
+  act("playpause", function(){ if(!islandOn()) return; if(audio.paused) wake(); else audio.pause(); });
+  act("stop", function(){
+    if(!islandOn()) return;
+    audio.pause();
+    try{ audio.currentTime = 0; }catch(e){}
+  });
+  act("nexttrack", function(){ if(!islandOn()) return; state.deadCount = 0; playStep(1); });
+  act("previoustrack", function(){ if(!islandOn()) return; state.deadCount = 0; playStep(-1); });
+  act("seekto", function(d){
+    if(!islandOn() || !d || typeof d.seekTime !== "number") return;
+    var dur = audio.duration || 0;
+    if(!isFinite(dur) || dur <= 0) return;
+    audio.currentTime = Math.min(Math.max(d.seekTime, 0), dur);
+    msPos(true);
+  });
+  act("seekforward", function(d){
+    if(!islandOn()) return;
+    var step = (d && typeof d.seekOffset === "number" && d.seekOffset > 0) ? d.seekOffset : 10;
+    audio.currentTime = Math.min((audio.currentTime || 0) + step, audio.duration || 0);
+    msPos(true);
+  });
+  act("seekbackward", function(d){
+    if(!islandOn()) return;
+    var step = (d && typeof d.seekOffset === "number" && d.seekOffset > 0) ? d.seekOffset : 10;
+    audio.currentTime = Math.max((audio.currentTime || 0) - step, 0);
+    msPos(true);
+  });
+}
+function msPos(force){
+  if(!MS || !islandOn()) return;
+  var dur = audio.duration || 0;
+  if(!isFinite(dur) || dur <= 0) return;
+  var now = Date.now();
+  if(!force && now - msPosAt < 900) return;
+  msPosAt = now;
+  try{
+    MS.setPositionState({
+      duration: dur,
+      playbackRate: audio.playbackRate || 1,
+      position: Math.min(Math.max(audio.currentTime || 0, 0), dur)
+    });
+  }catch(e){}
+}
+function msState(){
+  if(!MS || !islandOn()) return;
+  if(BRIDGE_ON){
+    try{ MS.playbackState = "none"; }catch(e){}
+    return;
+  }
+  try{
+    MS.playbackState = !audio.src ? "none" : (audio.paused ? "paused" : "playing");
+  }catch(e){}
+}
+/* 原生 SMTC 桥：WebView2 只把歌名/歌手/封面交给系统，专辑永远是空，
+   岛仔就判定「浏览器来源 + 专辑空 = 不是音乐」而不显示。
+   所以这里把状态 POST 给 app.py，由它拉起的桥进程（非浏览器来源）重新发布
+   一份带专辑、带进度的「正在播放」，岛仔才认。 */
+/* 岛仔那边的播放/暂停/上下一首，会由桥进程写到 /mscmd，这里顺手接住，
+   不然岛仔点暂停只暂停了那路 0 音量影子会话，歌还在唱。 */
+var msCmdSeq = 0;
+var msPostAt = 0;
+/* 原生 SMTC 桥有没有起来：起来了就把网页自己的媒体会话让出去，
+   只留桥那一条，岛仔的按钮才不会控到别的会话上。 */
+var BRIDGE_ON = false;
+function msCheckBridge(){
+  if(!MS_IN_APP) return;
+  fetch("/msbridge").then(function(r){ return r.json(); }).then(function(d){
+    var on = !!(d && d.on);
+    if(on !== BRIDGE_ON){ BRIDGE_ON = on; msPaint(true); }
+  }).catch(function(){});
+}
+function msDoCmd(c){
+  if(c === "toggle"){ if(audio.paused) attemptPlay(); else audio.pause(); }
+  else if(c === "play"){ if(audio.paused) attemptPlay(); }
+  else if(c === "pause"){ if(!audio.paused) audio.pause(); }
+  else if(c === "next"){ state.deadCount = 0; playStep(1); }
+  else if(c === "prev"){ state.deadCount = 0; playStep(-1); }
+  else if(c === "stop"){ audio.pause(); }
+}
+function msPullCmd(){
+  if(!MS_IN_APP) return;
+  fetch("/mscmd").then(function(r){ return r.json(); }).then(function(c){
+    if(!c || !c.cmd || c.seq === msCmdSeq) return;
+    msCmdSeq = c.seq;
+    msDoCmd(c.cmd);
+  }).catch(function(){});
+}
+function msBridge(force){
+  if(!MS_IN_APP) return;
+  var now = Date.now();
+  if(!force && now - msPostAt < 700) return;
+  msPostAt = now;
+  var body = { on: state.island ? 1 : 0 };
+  try{
+    if(audio && audio.src){
+      var r = state.rows[state.idx] || null;
+      var sp = msSplit(r);
+      body.title = sp.title;
+      body.artist = sp.artist;
+      body.album = msAlbum(r);
+      body.src = audio.currentSrc || audio.src;
+      body.pos = audio.currentTime || 0;
+      body.dur = isFinite(audio.duration) ? audio.duration : 0;
+      body.playing = audio.paused ? 0 : 1;
+    }
+    fetch("/msstate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      keepalive: true
+    }).catch(function(){});
+  }catch(e){}
+}
+function msPaint(force){
+  if(!MS) return;
+  if(!islandOn()){
+    msSig = "";
+    try{ MS.metadata = null; MS.playbackState = "none"; }catch(e){}
+    return;
+  }
+  /* 桥进程在的时候，系统「正在播放」只留它那一条会话：
+     WebView2 自己那条专辑永远为空，两条会话并存还会让媒体键/岛仔的按钮
+     一会控浏览器、一会控桥，表现就是「控制不了」。所以这里把网页会话让出来。 */
+  if(BRIDGE_ON){
+    msSig = "";
+    try{ MS.metadata = null; MS.playbackState = "none"; }catch(e){}
+    msBridge(true);
+    return;
+  }
+  var r = state.rows[state.idx] || null;
+  var sp = msSplit(r);
+  var title = sp.title, artist = sp.artist;
+  /* 同一首歌心跳重报时不再重建 MediaMetadata：反复换对象会让岛仔那边
+     闪一下、封面重拉一遍。只有歌名/歌手/专辑/封面真变了才重建。 */
+  var sig = title + "\u0001" + artist + "\u0001" + msAlbum(r) + "\u0001" + ((r && r.cover) || "");
+  if(force || sig !== msSig){
+    msSig = sig;
+    try{
+      MS.metadata = new MediaMetadata({
+        title: title,
+        artist: artist,
+        album: msAlbum(r),
+        artwork: msArtwork(r)
+      });
+    }catch(e){}
+  }
+  msHandlers();
+  msState();
+  msPos(!!force);
+  msBridge(!!force);
+}
+function paintIsland(){
+  /* 开关显示只看用户设置；MS_IN_APP 只决定要不要真的报给系统，
+     免得在普通浏览器里打开时开关永远显示「关闭」。 */
+  var on = !!state.island;
+  if(el.islandSwitch){
+    el.islandSwitch.textContent = on ? "开启" : "关闭";
+    el.islandSwitch.classList.toggle("on", on);
+    el.islandSwitch.setAttribute("data-on", on ? "1" : "0");
+  }
+  if(el.islandTip){
+    el.islandTip.textContent = on
+      ? "已把歌名、歌手、封面和进度报给 Windows「正在播放」；岛仔那类灵动岛能看到歌词，也能直接点播放/暂停/切歌。"
+      : "关掉后 Bonfire 不再向系统「正在播放」上报，岛仔之类的灵动岛看不到这首歌。";
+  }
+  msPaint();
+}
+function setIsland(on){
+  state.island = on ? 1 : 0;
+  try{ localStorage.setItem("film.island.v1", String(state.island)); }catch(e){}
+  paintIsland();
+  toast(on ? "岛仔联动：开启" : "岛仔联动：关闭");
+}
+function loadIsland(){
+  var v = null;
+  try{ v = localStorage.getItem("film.island.v1"); }catch(e){}
+  state.island = v === "0" ? 0 : 1;
+  paintIsland();
+  /* 心跳：每 6 秒补报一次状态，让断掉的会话自己长回来；
+     每 5 个心跳（约 30 秒）整份重报一次元数据，平时只刷新状态与进度，
+     避免岛仔跟着一通乱闪。 */
+  setInterval(function(){
+    if(!MS || !islandOn() || !audio.src) { msBridge(); return; }
+    msBeat++;
+    if(msBeat % 5 === 0) msPaint(true);
+    else { msHandlers(); msState(); msPos(); }
+  }, 6000);
+  /* 桥进程每 1.2 秒同步一次进度，岛仔的歌词才跟得上 */
+  setInterval(function(){ msBridge(); msPullCmd(); }, 1200);
+  setTimeout(msCheckBridge, 800);
+  setInterval(msCheckBridge, 30000);
+}
+if(el.islandSwitch) el.islandSwitch.addEventListener("click", function(){ setIsland(!state.island); });
 if(el.gbtnRange){
   el.gbtnRange.addEventListener("input", function(){
     state.gbtnPx = parseInt(el.gbtnRange.value, 10) || 12;
@@ -7072,6 +7812,7 @@ function boot(){
   loadCbg();
   loadGlass();
   loadGbtn();
+  loadIsland();
   loadBgt();
   loadRound();
   loadMulti();

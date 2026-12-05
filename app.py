@@ -28,7 +28,18 @@ import zipfile
 from ctypes import wintypes
 
 APP_TITLE = "Bonfire"
-APP_VER = "1.6.4"
+APP_VER = "1.9.0"
+
+# 岛仔联动：网页把「正在播放」状态 POST 到这里，原生 SMTC 桥进程轮询读取。
+# 为什么必须走原生桥：WebView2/Chromium 只把歌名、歌手、封面报给 Windows SMTC，
+# 专辑字段永远是空的；岛仔判定「浏览器来源 + 专辑空」= 不是音乐，于是永不显示。
+# 桥进程用 MediaPlayer 以 0 音量播放同一首，再自己写歌名/歌手/专辑，来源就是进程
+# 本身（非浏览器），岛仔才会认成音乐并显示歌词。
+MS_STATE = {"on": 0}
+MS_CMD = {"cmd": "", "seq": 0}
+MS_BRIDGE = {"proc": None}
+
+
 UPDATE_API = "https://api.github.com/repos/aishangniwwww/bonfire-player/releases/latest"
 WIN_W = 300
 WIN_H = 312
@@ -916,6 +927,10 @@ def pick_audio_folder():
         return []
 
 
+# 本地导入进度：页面下半部分那条进度带读的就是这里
+IMP = {"on": False, "total": 0, "done": 0, "name": "", "mode": "", "failed": 0}
+
+
 def local_import(mode="copy", paths=None, tag_dir=None):
     """导入选中的音频：copy=复制进软件目录，link=只记原路径
     paths 可以直接给（文件夹批量导入 / 测试用），不给就弹多选框。
@@ -927,6 +942,8 @@ def local_import(mode="copy", paths=None, tag_dir=None):
         why = "没选择文件，导入取消" if paths is None else "这个文件夹里没找到音频文件"
         return {"ok": False, "why": why, "rows": local_load(), "added": 0}
     rows = local_prune()
+    IMP.update({"on": True, "total": len(got), "done": 0, "name": "",
+                "mode": mode, "failed": 0})
     ids = [r.get("id", 0) for r in rows] or [0]
     nid = max(ids) + 1
     added = []
@@ -955,6 +972,9 @@ def local_import(mode="copy", paths=None, tag_dir=None):
         except Exception:
             root_abs = ""
     for path in got:
+        IMP["done"] = IMP.get("done", 0) + 1
+        IMP["name"] = os.path.basename(path)
+        IMP["failed"] = len(failed)
         if not os.path.isfile(path):
             failed.append({"name": os.path.basename(path), "why": "文件已经不在了"})
             continue
@@ -1031,6 +1051,7 @@ def local_import(mode="copy", paths=None, tag_dir=None):
         except Exception as ex:
             log_api("local_import skip %r" % ex)
             failed.append({"name": os.path.basename(path), "why": str(ex)[:80]})
+    IMP["on"] = False
     local_save(rows)
     log_api("local import mode=%s added=%d dup=%d healed=%d failed=%d"
             % (mode, len(added), len(dup), healed, len(failed)))
@@ -2219,6 +2240,94 @@ def set_round_region(hwnd, size):
         return False
 
 
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+
+_TBL = {"p": None, "vt": None}
+
+
+def _taskbar_list():
+    """拿 Shell 的 ITaskbarList 对象。改扩展样式只是"理论上"从任务栏摘掉，
+    实际还得靠资源管理器刷新，而它经常不刷——直接要它删掉按钮最干净。"""
+    if _TBL["p"] is not None:
+        return _TBL["p"], _TBL["vt"]
+    try:
+        ole32 = ctypes.windll.ole32
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD),
+                        ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+        def _g(a, b, c, d):
+            g = _GUID()
+            g.d1, g.d2, g.d3 = a, b, c
+            for i, v in enumerate(d):
+                g.d4[i] = v
+            return g
+
+        clsid = _g(0x56FDF344, 0xFD6D, 0x11D0, (0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90))
+        iid = _g(0x56FDF342, 0xFD6D, 0x11D0, (0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90))
+        ole32.CoInitialize(None)
+        p = ctypes.c_void_p()
+        ole32.CoCreateInstance(ctypes.byref(clsid), None, 1,
+                               ctypes.byref(iid), ctypes.byref(p))
+        if not p.value:
+            return None, None
+        vt = ctypes.cast(p, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        hr = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vt[3])
+        hr(p)                                    # HrInit
+        _TBL["p"], _TBL["vt"] = p, vt
+        return p, vt
+    except Exception as e:
+        log_api("taskbarlist init fail %r" % e)
+        return None, None
+
+
+def taskbar_tab(hwnd, show):
+    """从任务栏增删这个窗口的按钮（不动显示状态，不会把窗口弄丢）"""
+    p, vt = _taskbar_list()
+    if not p:
+        return False
+    try:
+        fn = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.HWND)(
+            vt[4] if show else vt[5])            # 4=AddTab 5=DeleteTab
+        fn(p, hwnd)
+        return True
+    except Exception as e:
+        log_api("taskbarlist tab fail %r" % e)
+        return False
+
+
+def set_taskbar(hwnd, hide):
+    """球模式：把窗口从任务栏和 Alt+Tab 里摘掉，回到主界面再还回来。
+    这里必须两头一起改：
+      · WS_EX_TOOLWINDOW —— 管 Alt+Tab
+      · WS_EX_APPWINDOW  —— 主窗口天生带着它（实测 0x50008），
+        只要它还在，资源管理器就认为"这窗口有资格上任务栏"，
+        光是 DeleteTab 删掉按钮也会被它自己刷新回来。这才是
+        "缩成球了任务栏还留着图标"的真正原因。"""
+    if not hwnd:
+        return False
+    try:
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if hide:
+            want = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+        else:
+            want = (ex | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, want)
+        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                            0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020 | 0x0040)
+        user32.ShowWindow(hwnd, 4)              # SW_SHOWNOACTIVATE：保证还是可见的
+        taskbar_tab(hwnd, not hide)             # 任务栏按钮：显式增删
+        log_api("taskbar hide=%s (was 0x%X now 0x%X got 0x%X) tab=%s" %
+                (bool(hide), ex, want, user32.GetWindowLongW(hwnd, GWL_EXSTYLE),
+                 "add" if not hide else "del"))
+        return True
+    except Exception as e:
+        log_api("taskbar fail %r" % e)
+        return False
+
+
 def drag_window(click_check=False):
     """拖动窗口：按住鼠标期间后端 120Hz 跟着光标挪窗，比页面报增量顺得多。
     click_check=True（球模式）：松手后位移太小就当成"点了一下"，返回 "tap"。"""
@@ -2281,11 +2390,56 @@ def move_by(dx, dy):
 
 
 # ---------------- 悬浮球：整窗缩成小球 / 还原 ----------------
-BALL = {"on": False, "restore": None, "top_before": False}
+BALL = {"on": False, "restore": None, "top_before": False, "pad": 0}
+
+# 球态空格键：球窗口缩到 40×40 又没有焦点，页面收不到键盘，
+# 只能在这边用 GetAsyncKeyState 盯"光标在球上 + 空格按下"这个边沿。
+BSPACE = {"on": False, "hit": 0, "hover": False}
 
 
-def set_ball(on, css_h=0, css_w=0):
-    """on=1 缩成 96x96 的小球，on=0 还原成小窗"""
+def _ball_space_loop():
+    VK_SPACE = 0x20
+    down = False
+    while BSPACE["on"]:
+        try:
+            hwnd = find_hwnd()
+            if not hwnd or not BALL["on"]:
+                time.sleep(0.12)
+                continue
+            x, y, w, h = rect_of(hwnd)
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            inside = (x <= pt.x < x + w) and (y <= pt.y < y + h)
+            BSPACE["hover"] = inside
+            if inside:
+                now = bool(user32.GetAsyncKeyState(VK_SPACE) & 0x8000)
+                if now and not down:
+                    BSPACE["hit"] += 1
+                    log_api("ball space hit #%d" % BSPACE["hit"])
+                down = now
+            else:
+                down = False
+        except Exception as e:
+            log_api("ball space loop err %r" % e)
+        time.sleep(0.05)
+
+
+def ball_space_start():
+    if BSPACE["on"]:
+        return
+    BSPACE["on"] = True
+    BSPACE["hit"] = 0
+    BSPACE["hover"] = False
+    threading.Thread(target=_ball_space_loop, daemon=True).start()
+
+
+def ball_space_stop():
+    BSPACE["on"] = False
+    BSPACE["hover"] = False
+
+
+def set_ball(on, css_h=0, css_w=0, css_pad=0):
+    """on=1 缩成小球（外面那圈 pad 留给光效），on=0 还原成小窗"""
     try:
         on = bool(int(on))
     except Exception:
@@ -2301,19 +2455,26 @@ def set_ball(on, css_h=0, css_w=0):
         BALL["on"] = True
         ball_w = max(36, min(160, int(css_w) or 40))
         ball_h = max(36, min(160, int(css_h) or 40))
-        user32.SetWindowPos(hwnd, 0, 0, 0, ball_w, ball_h, SWP_NOMOVE | SWP_NOZORDER)
+        pad = max(0, min(60, int(css_pad or 0)))
+        BALL["pad"] = pad
+        win_w = ball_w + pad * 2
+        win_h = ball_h + pad * 2
+        user32.SetWindowPos(hwnd, 0, 0, 0, win_w, win_h, SWP_NOMOVE | SWP_NOZORDER)
         polish_window(hwnd)
-        set_round_region(hwnd, ball_w)
+        set_round_region(hwnd, max(win_w, win_h))
         try:
-            WINDOW["w"].resize(ball_w, ball_h)
+            WINDOW["w"].resize(win_w, win_h)
         except Exception:
             pass
         BALL["on"] = True
+        set_taskbar(hwnd, True)          # 球态不在任务栏露面
         if WOPT["ball_top"] or TOP["on"]:
             raw_top(True)
+        set_taskbar(hwnd, True)          # 置顶会重设样式，补一次
         ball_snap(hwnd)
-        log_api("ball on -> %sx%s top=%s" % (ball_w, ball_h, is_topmost(hwnd)))
-        return [ball_w, ball_h]
+        ball_space_start()
+        log_api("ball on -> %sx%s pad=%s top=%s" % (win_w, win_h, pad, is_topmost(hwnd)))
+        return [win_w, win_h]
     rest = BALL["restore"] or [284, 278]
     with HB_LOCK:
         inner_w = int(HB.get("w") or 0)
@@ -2328,6 +2489,9 @@ def set_ball(on, css_h=0, css_w=0):
     except Exception:
         pass
     BALL["on"] = False
+    BALL["pad"] = 0
+    ball_space_stop()
+    set_taskbar(hwnd, False)             # 回主界面，任务栏还回来
     # 还原后立刻把圆润边框补回去：窗口底色是纯黑，区域一旦空着，
     # 四个角就会露出黑底（等 1.2s 的心跳再补就有一段黑框）
     try:
@@ -2747,24 +2911,78 @@ def free_fallback(q, limit=3):
 LYR_CACHE = {}
 
 
-def kugou_lyric(hash_, kw, dur):
-    key = hash_ or (kw + "|" + str(dur))
+def netease_lyric(nid):
+    """按网易云歌曲 id 取歌词：同名歌太多，按名字搜很容易拿到别人的词，
+    有 id 就能拿准这一首。"""
+    nid = str(nid or "").strip()
+    key = "ne:" + nid
+    if key in LYR_CACHE:
+        return LYR_CACHE[key]
+    out = {"lrc": "", "from": "netease"}
+    try:
+        if nid.isdigit():
+            q = "https://music.163.com/api/song/lyric?id=%s&lv=1&kv=1&tv=-1" % nid
+            req = urllib.request.Request(q, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Referer": "https://music.163.com/"})
+            with urllib.request.urlopen(req, timeout=9) as r:
+                js = json.loads(r.read().decode("utf-8", "ignore"))
+            out["lrc"] = ((js.get("lrc") or {}).get("lyric") or "")
+    except Exception as e:
+        out["why"] = repr(e)[:100]
+    LYR_CACHE[key] = out
+    log_api("lyricid ne:%s -> %d bytes" % (nid[-8:], len(out["lrc"])))
+    return out
+
+
+def _lyr_norm(s):
+    """歌词候选比对用：去掉空格标点，只留字"""
+    return re.sub(r"[^\w\u4e00-\u9fff]+", "", (s or "").lower())
+
+
+def kugou_lyric(hash_, kw, dur, title="", kw2=""):
+    try:
+        dur = int(float(dur or 0))
+    except Exception:
+        dur = 0
+    key = hash_ or (kw + "|" + str(dur) + "|" + (title or ""))
     if key in LYR_CACHE:
         return LYR_CACHE[key]
     out = {"lrc": "", "from": "kugou"}
     try:
         import base64
-        q = ("http://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=%s&duration=%s&hash=%s"
-             % (urllib.parse.quote(kw or ""), int(dur or 0), urllib.parse.quote(hash_ or "")))
-        with urllib.request.urlopen(urllib.request.Request(q, headers={"User-Agent": "Mozilla/5.0"}), timeout=9) as r:
-            js = json.loads(r.read().decode("utf-8", "ignore"))
-        cands = js.get("candidates") or []
+        def _search(word):
+            q = ("http://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=%s&duration=%s&hash=%s"
+                 % (urllib.parse.quote(word or ""), dur, urllib.parse.quote(hash_ or "")))
+            with urllib.request.urlopen(urllib.request.Request(q, headers={"User-Agent": "Mozilla/5.0"}), timeout=9) as r:
+                return (json.loads(r.read().decode("utf-8", "ignore")).get("candidates") or [])
+        cands = _search(kw)
+        if not cands and kw2:
+            # 只给歌名搜不到时，再带上歌手试一次（酷狗关键字里加歌手有时反而搜不到，所以放第二步）
+            cands = _search(kw2)
         if cands:
-            # 同名版本时长差很多（DJ 版 / 童声版）时，按请求时长挑最接近的那条
-            c = cands[0]
-            if dur:
-                c = min(cands, key=lambda k: abs(float(k.get("duration") or 0) - float(dur)))
-            out["dur"] = int(float(c.get("duration") or 0))
+            """同名歌一搜一大把（《晴天》就有好几个歌手），以前只按时长挑，
+            挑到的可能是另一首歌，歌词自然全对不上。先按候选歌名是否等于
+            本曲歌名筛选，再在命中的里面挑时长最接近的。"""
+            tn = _lyr_norm(title)
+            def _sec(v):
+                v = float(v or 0)
+                return v / 1000.0 if v > 10000 else v   # 酷狗给的是毫秒
+            def _score(k):
+                cn = _lyr_norm(k.get("song") or "")
+                hit = 1 if (tn and cn and (cn == tn or tn in cn or cn in tn)) else 0
+                cd = _sec(k.get("duration"))
+                # 时长还不知道时（刚切歌），宁可挑最长的那条，别拿 3 分钟的片段版
+                gap = abs(cd - float(dur or 0)) if dur else -cd
+                # 同名但时长差一大截 = 另一个版本（片段/串烧），不认
+                if hit and dur and gap > max(25.0, dur * 0.12): hit = 0
+                return (0 if hit else 1, gap)
+            c = min(cands, key=_score)
+            if tn and _score(c)[0] != 0:
+                # 一个歌名对得上的都没有：宁可显示暂无歌词，也不套别人的词
+                LYR_CACHE[key] = out
+                return out
+            out["dur"] = int(_sec(c.get("duration")))
             out["song"] = c.get("song") or ""
             dl = ("http://lyrics.kugou.com/download?ver=1&client=pc&id=%s&accesskey=%s&fmt=lrc&charset=utf8"
                   % (c.get("id"), urllib.parse.quote(c.get("accesskey") or "")))
@@ -4255,6 +4473,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             send_json(self, {"ok": True, "ver": APP_VER})
             return
 
+        if path == "/msstate":
+            payload = dict(MS_STATE)
+            payload["owner"] = os.getpid()
+            send_json(self, payload)
+            return
+
+        if path == "/mscmd":
+            send_json(self, MS_CMD)
+            return
+
+        if path == "/msbridge":
+            p = MS_BRIDGE.get("proc")
+            alive = 1 if (p is not None and p.poll() is None) else 0
+            send_json(self, {"on": alive})
+            return
+
         if path == "/bgstream":
             # 实时画面流（60 帧），模糊由页面的 CSS filter 做
             try:
@@ -4302,6 +4536,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
         if path == "/local/list":
             send_json(self, {"ok": True, "rows": local_prune()})
+            return
+
+        if path == "/local/importstat":
+            send_json(self, dict(IMP))
+            return
+
+        if path == "/glowdiag":
+            try:
+                raw = (qs.get("d") or [""])[0]
+                p = os.path.join(DATA_DIR, "glowdiag.txt")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(raw)
+            except Exception:
+                pass
+            send_json(self, {"ok": True})
             return
 
         if path == "/local/import":
@@ -4389,6 +4638,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=604800")
             self.end_headers()
             self.wfile.write(blob)
+            return
+
+        if path == "/app.ico":
+            # 岛仔 / Windows「正在播放」没有封面时的兜底图标，顺手给网页用
+            try:
+                with open(os.path.join(BASE, "app.ico"), "rb") as f:
+                    blob = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/x-icon")
+                self.send_header("Content-Length", str(len(blob)))
+                self.send_header("Cache-Control", "public, max-age=604800")
+                self.end_headers()
+                self.wfile.write(blob)
+            except Exception:
+                self.send_response(404)
+                self.end_headers()
             return
 
         if path == "/local/del":
@@ -4614,10 +4879,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             send_json(self, d or {"url": None})
             return
 
+        if path == "/lyricid":
+            send_json(self, netease_lyric((qs.get("id") or [""])[0]))
+            return
+
         if path == "/lyric":
             d = kugou_lyric((qs.get("hash") or [""])[0],
                             (qs.get("kw") or [""])[0],
-                            (qs.get("dur") or ["0"])[0])
+                            (qs.get("dur") or ["0"])[0],
+                            (qs.get("title") or [""])[0],
+                            (qs.get("kw2") or [""])[0])
             send_json(self, d)
             return
 
@@ -4662,10 +4933,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/ball":
             on = (qs.get("on") or ["1"])[0]
             try:
-                got = set_ball(on, (qs.get("h") or ["0"])[0], (qs.get("w") or ["0"])[0])
+                got = set_ball(on, (qs.get("h") or ["0"])[0], (qs.get("w") or ["0"])[0],
+                               (qs.get("pad") or ["0"])[0])
             except Exception:
                 got = None
             send_json(self, {"ok": got is not None, "size": got})
+            return
+
+        if path == "/ballspace":
+            # 球态空格键：hit 是"光标在球上按过几次空格"的累计数，页面拿差值去播/停
+            send_json(self, {"ok": True, "hit": int(BSPACE["hit"]),
+                             "hover": bool(BSPACE["hover"]), "on": bool(BALL["on"])})
             return
 
         if path == "/proxy":
@@ -4864,6 +5142,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_POST(self):
         p = urllib.parse.urlparse(self.path)
+        if p.path == "/mscmd":
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(ln) if ln else b""
+                data = json.loads(raw.decode("utf-8", "ignore") or "{}")
+                cmd = str((data or {}).get("cmd") or "")[:16]
+                if cmd:
+                    MS_CMD["cmd"] = cmd
+                    MS_CMD["seq"] = int(MS_CMD.get("seq") or 0) + 1
+                send_json(self, {"ok": True})
+            except Exception as e:
+                send_json(self, {"ok": False, "why": repr(e)[:80]}, 400)
+            return
+        if p.path == "/msstate":
+            try:
+                ln = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(ln) if ln else b""
+                data = json.loads(raw.decode("utf-8", "ignore") or "{}")
+                if isinstance(data, dict):
+                    keep = {}
+                    for k in ("on", "title", "artist", "album", "src", "pos", "dur", "playing"):
+                        if k in data:
+                            keep[k] = data[k]
+                    if keep:
+                        MS_STATE.update(keep)
+                        MS_STATE["ts"] = time.time()
+                send_json(self, {"ok": True})
+            except Exception as e:
+                send_json(self, {"ok": False, "why": repr(e)[:80]}, 400)
+            return
         if p.path not in ("/bgup", "/txt"):
             self.send_response(404)
             self.end_headers()
@@ -4926,13 +5234,22 @@ def _port_busy(port):
         return False
 
 
+class BonfireServer(http.server.ThreadingHTTPServer):
+    """默认 backlog 只有 5：封面/歌词/背景流一拥而上就会把新连接 RST 掉，
+    表现就是『刚才还能打开，现在无法访问此页面』。这里把队列放宽、
+    允许端口复用，并给每个请求线程设超时，防止卡死的连接越堆越多。"""
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 256
+
+
 def start_server():
     for port in (8777, 8778, 8779, 0):
         if _port_busy(port):
             log_api("port %d busy, skip" % port)
             continue
         try:
-            srv = http.server.ThreadingHTTPServer(
+            srv = BonfireServer(
                 ("127.0.0.1", port), functools.partial(Handler, directory=WEB))
         except OSError:
             continue
@@ -4953,7 +5270,37 @@ def start_server():
     return None
 
 
+def start_ms_bridge(port):
+    """拉起原生 SMTC 桥（岛仔能看到歌的必要条件，原因见 MS_STATE 上方注释）。
+    桥进程只是把页面报来的状态写进系统「正在播放」，本身 0 音量放同一首用来
+    拿到正确时长与进度。脚本随 web 目录一起打包。"""
+    try:
+        script = os.path.join(WEB, "_smtc_bridge.ps1")
+        if not os.path.exists(script):
+            log_api("ms bridge: script missing")
+            return None
+        if MS_BRIDGE.get("proc") and MS_BRIDGE["proc"].poll() is None:
+            return MS_BRIDGE["proc"]
+        flags = 0x08000000 if os.name == "nt" else 0   # CREATE_NO_WINDOW
+        p = subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-File", script,
+             "-StateUrl", "http://127.0.0.1:%d/msstate" % port,
+             "-OwnerPid", str(os.getpid())],
+            creationflags=flags, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        MS_BRIDGE["proc"] = p
+        log_api("ms bridge started pid=%s" % p.pid)
+        return p
+    except Exception as e:
+        log_api("ms bridge fail %r" % e)
+        return None
+
+
 def main():
+    # 注意：不要用 SetCurrentProcessExplicitAppUserModelID 试图改 SMTC 来源——
+    # WebView2 的「正在播放」会话永远挂在 msedgewebview2.exe 名下，实测改了也没用。
+    # 岛仔能不能认出来，交给 web/_smtc_bridge.ps1 那条原生会话解决。
     st0 = load_state()
     if "close_bg" in st0:
         CLOSE_BG["on"] = bool(st0.get("close_bg"))
@@ -4979,6 +5326,7 @@ def main():
     if srv is None:
         raise SystemExit("本地端口起不来")
     port = srv.server_address[1]
+    start_ms_bridge(port)
     WIN_TOK["v"] = uuid.uuid4().hex[:10]
     url = "http://127.0.0.1:%d/index.html?v=%d&tok=%s" % (port, int(time.time()),
                                                          WIN_TOK["v"])
@@ -5060,3 +5408,8 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
+
