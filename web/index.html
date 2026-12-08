@@ -433,6 +433,14 @@ body[data-glass="3"] #setSheet{background:rgba(21,18,14,.58)}
 }
 .opt:hover{color:var(--film);border-color:rgba(233,222,197,.36)}
 .opt.on{color:var(--amber);border-color:rgba(240,169,59,.55);background:rgba(240,169,59,.1)}
+.aoNum{
+  background:none;border:1px solid rgba(233,222,197,.16);border-radius:2px;color:var(--dust);
+  font-family:var(--ui);font-size:11px;padding:5px 6px;min-height:28px;width:78px;cursor:text;
+}
+.aoNum:focus{outline:none;border-color:rgba(240,169,59,.55)}
+.aoNum::-webkit-outer-spin-button,.aoNum::-webkit-inner-spin-button{opacity:.4}
+#autoOptItems{gap:4px}
+#autoOptItems .opt{min-width:0;padding:5px 7px;font-size:10.5px}
 .bgrow{display:flex;align-items:center;gap:6px;margin-top:9px;flex-wrap:wrap}
 .bgrow label{
   font-size:10.5px;color:var(--dust);display:flex;align-items:center;gap:5px;
@@ -1554,6 +1562,28 @@ body[data-gbtn="1"] .favSearch{border-color:rgba(255,255,255,calc(.24 * var(--gb
       <button class="opt" id="boostBtn" style="min-width:72px">一键优化</button>
       <span class="tip2" id="boostTip">清缓存 · 抬优先级 · 优化网速</span>
     </div>
+    <div class="setrow" style="margin-top:6px">
+      <button class="opt" id="autoOptSw" data-on="0" style="min-width:56px">关闭</button>
+      <span class="tip2" id="autoOptTip">自动优化：按下面的项目与间隔一直循环，进程结束才停。</span>
+    </div>
+    <div id="autoOptBody" style="display:none">
+    <div class="setrow" id="autoOptItems">
+      <button class="opt aoItem" data-k="bg" data-on="1">清理后台</button>
+      <button class="opt aoItem" data-k="clean" data-on="1">极限清理</button>
+      <button class="opt aoItem" data-k="net" data-on="1">优化网速</button>
+      <button class="opt aoItem" data-k="mem" data-on="1">内存清理</button>
+      <button class="opt aoItem" data-k="perf" data-on="1">性能优化</button>
+    </div>
+    <div class="setrow" style="margin-top:3px">
+      <span class="tip2" style="align-self:center">间隔</span>
+      <input class="aoNum" id="autoOptSecs" type="number" min="1" max="86400" step="1" value="900">
+      <span class="tip2" style="align-self:center">秒（1 ~ 86400）</span>
+      <button class="opt" id="autoOptNow" style="min-width:64px">立刻执行</button>
+    </div>
+    <div class="setrow" style="margin-top:3px">
+      <span class="tip2" id="autoOptStat">—</span>
+    </div>
+    </div>
 
     <div class="setlab" id="resetLab">默认</div>
     <div class="setrow">
@@ -1742,6 +1772,7 @@ var el = {};
  "drawerSwitch","drawerTip","autoBootSw","autoBootTip",
  "ballGlow","glowSwitch","glowModePulse","glowModeSteady","glowModeOrbit","glowC1","glowC2","glowTip","glowReset",
  "glowModeBar","glowBarLit","glowBarDim","glowBarTip","ballSpaceSw","ballSpaceTip",
+ "autoOptSw","autoOptTip","autoOptBody","autoOptItems","autoOptSecs","autoOptNow","autoOptStat",
  "locProg","locProgFill","locProgName","locProgTime"].forEach(function(k){ el[k] = document.getElementById(k); });
 
 window.__err = "";
@@ -2975,6 +3006,138 @@ if(el.keepSwitch) el.keepSwitch.addEventListener("click", function(){
   pushOpts();
   toast(state.keep ? L("keepOn") : L("keepOff"));
 });
+
+/* ===== 自动优化：开关 / 项目 / 间隔都交给后端常驻循环，页面只负责显示与改配置 ===== */
+var AO_ON = 0, AO_ITEMS = ["bg", "mem"], AO_SECS = 900, AO_COUNT = 0, AO_TICK = null;
+var AO_SEC_MIN = 1, AO_SEC_MAX = 86400;
+
+function aoClampSecs(v){
+  var n = parseInt(v, 10);
+  if(isNaN(n)) return AO_SECS || 900;
+  if(n < AO_SEC_MIN) return AO_SEC_MIN;
+  if(n > AO_SEC_MAX) return AO_SEC_MAX;
+  return n;
+}
+function aoGapText(sec){
+  if(sec < 60) return sec + " 秒";
+  if(sec < 3600) return Math.round(sec / 60) + " 分钟";
+  var h = sec / 3600;
+  return (h % 1 ? h.toFixed(1) : h) + " 小时";
+}
+
+function aoPaintItems(){
+  var btns = document.querySelectorAll("#autoOptItems .aoItem");
+  for(var i = 0; i < btns.length; i++){
+    var k = btns[i].getAttribute("data-k");
+    var on = AO_ITEMS.indexOf(k) >= 0;
+    btns[i].classList.toggle("on", on);
+    btns[i].setAttribute("data-on", on ? "1" : "0");
+  }
+}
+function aoHHMM(ts){
+  var d = new Date(ts * 1000);
+  return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+}
+function aoPaintStat(d){
+  if(!el.autoOptStat) return;
+  if(!AO_ON){ el.autoOptStat.textContent = "自动优化已关闭。"; return; }
+  var t = "已执行 " + AO_COUNT + " 轮 · 间隔 " + aoGapText(AO_SECS);
+  if(d && d.next && d.next > (d.now || 0)){
+    var left = Math.max(1, d.next - d.now);
+    t += "，下次 " + aoHHMM(d.next) + "（约 " + aoGapText(left) + "后）";
+  }
+  if(d && d.lastres){ t += "。上次：" + d.lastres; }
+  else { t += "。第一轮马上开始。"; }
+  el.autoOptStat.textContent = t;
+}
+function aoPaint(d){
+  if(d){
+    AO_ON = d.on ? 1 : 0;
+    if(d.items && d.items.length) AO_ITEMS = d.items.slice();
+    if(d.secs) AO_SECS = aoClampSecs(d.secs);
+    if(typeof d.count === "number") AO_COUNT = d.count;
+  }
+  if(el.autoOptSw){
+    el.autoOptSw.textContent = AO_ON ? "开启" : "关闭";
+    el.autoOptSw.classList.toggle("on", !!AO_ON);
+    el.autoOptSw.setAttribute("data-on", AO_ON ? "1" : "0");
+  }
+  if(el.autoOptBody) el.autoOptBody.style.display = AO_ON ? "" : "none";
+  if(el.autoOptTip) el.autoOptTip.textContent = AO_ON
+    ? "自动优化：按下面的项目与间隔一直循环，进程结束才停（极限清理/性能优化最短 5 分钟跑一次）。"
+    : "自动优化：开启后才会出现项目与间隔设置，进程结束才停。";
+  if(el.autoOptSecs) el.autoOptSecs.value = String(AO_SECS);
+  aoPaintItems();
+  aoPaintStat(d);
+}
+function aoLoad(){
+  if(!shellOn) return;
+  fetch("/boost/auto", {cache: "no-store"}).then(function(r){ return r.json(); }).then(aoPaint).catch(function(){});
+  if(!AO_TICK){
+    AO_TICK = setInterval(function(){
+      if(!shellOn || !el.autoOptStat) return;
+      fetch("/boost/auto", {cache: "no-store"}).then(function(r){ return r.json(); }).then(aoPaint).catch(function(){});
+    }, 15000);
+  }
+}
+function aoPush(){
+  if(!shellOn) return;
+  var q = "/boost/auto?on=" + (AO_ON ? 1 : 0)
+        + "&items=" + encodeURIComponent(AO_ITEMS.join(","))
+        + "&secs=" + AO_SECS;
+  fetch(q, {cache: "no-store"}).then(function(r){ return r.json(); }).then(aoPaint).catch(function(){});
+}
+if(el.autoOptSw) el.autoOptSw.addEventListener("click", function(){
+  AO_ON = AO_ON ? 0 : 1;
+  aoPaint();
+  aoPush();
+  toast(AO_ON ? "自动优化已开启" : "自动优化已关闭");
+});
+if(el.autoOptItems) el.autoOptItems.addEventListener("click", function(ev){
+  var b = ev.target && ev.target.closest ? ev.target.closest(".aoItem") : null;
+  if(!b) return;
+  var k = b.getAttribute("data-k");
+  var i = AO_ITEMS.indexOf(k);
+  if(i >= 0){
+    if(AO_ITEMS.length === 1){ toast("至少留一项"); return; }
+    AO_ITEMS.splice(i, 1);
+  } else {
+    AO_ITEMS.push(k);
+  }
+  aoPaint();
+  aoPush();
+});
+if(el.autoOptSecs){
+  var aoApplySecs = function(){
+    var raw = el.autoOptSecs.value;
+    var n = aoClampSecs(raw);
+    AO_SECS = n;
+    if(String(n) !== String(raw)) el.autoOptSecs.value = String(n);
+    aoPush();
+    aoPaint();
+    toast("间隔 " + aoGapText(n));
+  };
+  el.autoOptSecs.addEventListener("change", aoApplySecs);
+  el.autoOptSecs.addEventListener("blur", function(){
+    if(String(aoClampSecs(el.autoOptSecs.value)) !== String(el.autoOptSecs.value)) aoApplySecs();
+  });
+  el.autoOptSecs.addEventListener("keydown", function(ev){
+    if(ev.key === "Enter"){ el.autoOptSecs.blur(); }
+  });
+}
+if(el.autoOptNow) el.autoOptNow.addEventListener("click", function(){
+  if(!shellOn){ toast("离线预览不执行"); return; }
+  el.autoOptNow.disabled = true;
+  el.autoOptNow.textContent = "执行中";
+  fetch("/boost/auto/run", {cache: "no-store"}).then(function(r){ return r.json(); }).then(function(d){
+    toast("自动优化：" + (d.res || "完成"));
+    aoLoad();
+  }).catch(function(){ toast("执行失败"); }).then(function(){
+    el.autoOptNow.disabled = false;
+    el.autoOptNow.textContent = "立刻执行";
+  });
+});
+aoLoad();
 
 function paintDlPath(p){
   if(!el.dlPathTxt) return;
