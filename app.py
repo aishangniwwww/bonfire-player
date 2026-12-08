@@ -28,7 +28,7 @@ import zipfile
 from ctypes import wintypes
 
 APP_TITLE = "Bonfire"
-APP_VER = "1.9.0"
+APP_VER = "1.10.0"
 
 # 岛仔联动：网页把「正在播放」状态 POST 到这里，原生 SMTC 桥进程轮询读取。
 # 为什么必须走原生桥：WebView2/Chromium 只把歌名、歌手、封面报给 Windows SMTC，
@@ -4166,6 +4166,177 @@ def opt_net():
     return r
 
 
+# ---------------- 自动优化（常驻循环，进程活着就一直跑） ----------------
+AUTOOPT_KEYS = ["bg", "clean", "net", "mem", "perf"]
+AUTOOPT_LABEL = {"bg": "清理后台", "clean": "极限清理", "net": "优化网速",
+                 "mem": "内存清理", "perf": "性能优化"}
+# 间隔以秒为单位：最低 1 秒，最高 24 小时
+AUTOOPT_SEC_MIN, AUTOOPT_SEC_MAX = 1, 86400
+# 每个项目的最短执行间隔（秒）：间隔能设到 1 秒，但重活不能真每秒来一遍
+AUTOOPT_GAP_MIN = {"bg": 10, "clean": 300, "net": 30, "mem": 3, "perf": 300}
+AUTOOPT = {"on": 0, "items": ["bg", "mem"], "secs": 900, "count": 0,
+           "last": 0, "lastres": "", "lastok": 1, "log": [], "lastrun": {}}
+AUTOOPT_FILE = os.path.join(CACHE_DIR, "autoopt.json")
+AUTOOPT_STARTED = [False]
+
+
+def _ao_secs(v, dflt=900):
+    try:
+        n = int(float(v))
+    except Exception:
+        return dflt
+    return max(AUTOOPT_SEC_MIN, min(AUTOOPT_SEC_MAX, n))
+
+
+def autoopt_save():
+    try:
+        with open(AUTOOPT_FILE, "w", encoding="utf-8") as f:
+            json.dump({"on": AUTOOPT["on"], "items": AUTOOPT["items"],
+                       "secs": AUTOOPT["secs"], "count": AUTOOPT["count"]}, f)
+    except Exception:
+        pass
+
+
+def autoopt_load():
+    try:
+        with open(AUTOOPT_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        AUTOOPT["on"] = 1 if int(d.get("on") or 0) else 0
+        it = [k for k in (d.get("items") or []) if k in AUTOOPT_KEYS]
+        if it:
+            AUTOOPT["items"] = it
+        m = int(d.get("mins") or 0)
+        if d.get("secs") is not None:
+            AUTOOPT["secs"] = _ao_secs(d.get("secs"))
+        elif m:
+            AUTOOPT["secs"] = _ao_secs(m * 60)
+        AUTOOPT["count"] = int(d.get("count") or 0)
+    except Exception:
+        pass
+
+
+def autoopt_net_soft():
+    """循环里用的轻量网速优化：只刷 DNS；TCP/ECN 已达标就不动，没权限也不弹 UAC"""
+    dns = False
+    try:
+        rc, _o = _run([_sys32("ipconfig.exe"), "/flushdns"])
+        dns = rc == 0
+    except Exception:
+        pass
+    st = _tcp_state()
+    if not (st["tcp"] and st["ecn"]) and opt_is_admin():
+        cmds = []
+        if not st["tcp"]:
+            cmds.append("netsh int tcp set global autotuninglevel=normal")
+        if not st["ecn"]:
+            cmds.append("netsh int tcp set global ecncapability=enabled")
+        try:
+            _run(["cmd.exe", "/c", " & ".join(cmds)])
+        except Exception:
+            pass
+        st = _tcp_state()
+    return {"dns": dns, "tcp": st["tcp"], "ecn": st["ecn"]}
+
+
+def autoopt_once(reason="定时"):
+    parts, ok_all, freed = [], True, 0
+    now = time.time()
+    for k in list(AUTOOPT["items"]):
+        gap = AUTOOPT_GAP_MIN.get(k, 10)
+        if reason != "手动" and now - (AUTOOPT["lastrun"].get(k) or 0) < gap:
+            continue
+        AUTOOPT["lastrun"][k] = now
+        try:
+            if k == "bg":
+                r = opt_bg(1)
+                parts.append("后台降级 %d 个" % int(r.get("touched") or 0))
+            elif k == "clean":
+                r = opt_clean(["temp", "win_temp", "appcache", "logs", "recycle"])
+                freed += int(r.get("freed") or 0)
+                parts.append("清理 %.1f MB" % ((r.get("freed") or 0) / 1048576.0))
+            elif k == "net":
+                r = autoopt_net_soft()
+                parts.append("DNS %s · TCP %s" % ("刷新" if r["dns"] else "失败",
+                                                   "正常" if r["tcp"] else "未达标"))
+            elif k == "mem":
+                r = opt_mem()
+                parts.append("回收 %d 个进程工作集" % int(r.get("procs") or 0))
+            elif k == "perf":
+                p1 = opt_prio("high")
+                p2 = opt_power("high")
+                parts.append("优先级%s · 电源%s" % ("高" if p1.get("ok") else "失败",
+                                                    "高性能" if p2.get("ok") else "失败"))
+        except Exception as e:
+            ok_all = False
+            parts.append("%s 出错" % AUTOOPT_LABEL.get(k, k))
+    if not parts:
+        return {"ok": AUTOOPT["lastok"], "res": AUTOOPT["lastres"], "freed": 0, "skip": 1}
+    AUTOOPT["count"] += 1
+    AUTOOPT["last"] = time.time()
+    AUTOOPT["lastres"] = " · ".join(parts)[:220]
+    AUTOOPT["lastok"] = 1 if ok_all else 0
+    AUTOOPT["log"].append("%s  %s：%s" % (time.strftime("%H:%M:%S"), reason, AUTOOPT["lastres"]))
+    if len(AUTOOPT["log"]) > 20:
+        del AUTOOPT["log"][:-20]
+    opt_log("自动优化 #%d：%s" % (AUTOOPT["count"], AUTOOPT["lastres"]))
+    autoopt_save()
+    return {"ok": ok_all, "res": AUTOOPT["lastres"], "freed": freed}
+
+
+def autoopt_state():
+    nx = 0
+    if AUTOOPT["on"]:
+        nx = int(AUTOOPT["last"] + AUTOOPT["secs"]) if AUTOOPT["last"] else int(time.time() + 3)
+    return {"on": AUTOOPT["on"], "items": AUTOOPT["items"], "secs": AUTOOPT["secs"],
+            "sec_min": AUTOOPT_SEC_MIN, "sec_max": AUTOOPT_SEC_MAX,
+            "count": AUTOOPT["count"], "last": int(AUTOOPT["last"]), "next": nx,
+            "lastres": AUTOOPT["lastres"], "lastok": AUTOOPT["lastok"],
+            "log": AUTOOPT["log"][-6:], "now": int(time.time())}
+
+
+def autoopt_set(on=None, items=None, secs=None, mins=None):
+    if items is not None:
+        picked = [k for k in items if k in AUTOOPT_KEYS]
+        AUTOOPT["items"] = picked or ["mem"]
+    if secs is not None:
+        AUTOOPT["secs"] = _ao_secs(secs)
+    elif mins is not None:
+        AUTOOPT["secs"] = _ao_secs(int(mins) * 60)
+    if on is not None:
+        was = AUTOOPT["on"]
+        AUTOOPT["on"] = 1 if on else 0
+        if AUTOOPT["on"] and not was:
+            AUTOOPT["last"] = 0        # 开启后马上跑一轮，不等满一个周期
+            opt_log("自动优化已开启，间隔 %d 秒" % AUTOOPT["secs"])
+        elif not AUTOOPT["on"] and was:
+            opt_log("自动优化已关闭")
+    autoopt_save()
+    return autoopt_state()
+
+
+def autoopt_loop():
+    while True:
+        try:
+            if AUTOOPT["on"]:
+                gap = AUTOOPT["secs"]
+                due = (time.time() - AUTOOPT["last"]) >= gap if AUTOOPT["last"] else True
+                if due:
+                    autoopt_once()
+                    if not AUTOOPT["last"]:
+                        AUTOOPT["last"] = time.time()
+        except Exception:
+            pass
+        time.sleep(1)
+
+
+def autoopt_start():
+    if AUTOOPT_STARTED[0]:
+        return
+    AUTOOPT_STARTED[0] = True
+    autoopt_load()
+    threading.Thread(target=autoopt_loop, daemon=True).start()
+
+
 # ---------------- AI 控制能力清单 ----------------
 API_DOC = {
     "name": "Bonfire · 本地控制接口",
@@ -4197,6 +4368,9 @@ API_DOC = {
         "GET /boost/prio?p=normal|above|high": "本进程 CPU 优先级",
         "GET /boost/cores?m=all|pcore|noht": "核心分配：全核 / 仅性能核 / 禁超线程",
         "GET /boost/bg?l=0|1|2": "后台治理档位，0 按原值回滚",
+        "GET /boost/auto": "自动优化状态：开关、项目、间隔、上次结果、下次时间",
+        "GET /boost/auto?on=0|1&items=bg,clean,net,mem,perf&secs=1..86400": "设置自动优化（间隔按秒，1 秒 ~ 24 小时，进程活着就一直按间隔跑）",
+        "GET /boost/auto/run": "立刻执行一轮自动优化",
         "GET /boost/mode?m=normal|comp|custom": "模式档位（竞技会锁定高优先级）",
         "GET /close": "退出程序",
     },
@@ -4330,6 +4504,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     else:
                         send_json(self, opt_ifeo((qs.get("exe") or [""])[0],
                                                  (qs.get("p") or ["high"])[0]))
+                return
+            if path == "/boost/auto":
+                on = (qs.get("on") or [None])[0]
+                items = (qs.get("items") or [None])[0]
+                secs = (qs.get("secs") or [None])[0]
+                mins = (qs.get("mins") or [None])[0]
+                if on is None and items is None and secs is None and mins is None:
+                    send_json(self, autoopt_state())
+                else:
+                    send_json(self, autoopt_set(
+                        None if on in (None, "") else int(on),
+                        None if items is None else [x for x in items.split(",") if x],
+                        None if secs in (None, "") else secs,
+                        None if mins in (None, "") else int(mins)))
+                return
+            if path == "/boost/auto/run":
+                send_json(self, autoopt_once("手动"))
                 return
             if path == "/boost/net":
                 net = opt_net()
@@ -5388,6 +5579,7 @@ def main():
         log_api("window up, port=%d" % port)
 
     threading.Thread(target=after_start, daemon=True).start()
+    autoopt_start()
     tray_start()
     threading.Thread(target=watch_loop, daemon=True).start()
     threading.Thread(target=bg_loop, daemon=True).start()
