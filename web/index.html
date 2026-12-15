@@ -3064,7 +3064,7 @@ function aoPaint(d){
   }
   if(el.autoOptBody) el.autoOptBody.style.display = AO_ON ? "" : "none";
   if(el.autoOptTip) el.autoOptTip.textContent = AO_ON
-    ? "自动优化：按下面的项目与间隔一直循环，进程结束才停（极限清理/性能优化最短 5 分钟跑一次）。"
+    ? "自动优化：全程后台静默，不弹窗、不抢焦点，游戏里也感觉不到（极限清理/性能优化最短 5 分钟一次）。"
     : "自动优化：开启后才会出现项目与间隔设置，进程结束才停。";
   if(el.autoOptSecs) el.autoOptSecs.value = String(AO_SECS);
   aoPaintItems();
