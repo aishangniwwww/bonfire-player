@@ -28,7 +28,7 @@ import zipfile
 from ctypes import wintypes
 
 APP_TITLE = "Bonfire"
-APP_VER = "1.10.0"
+APP_VER = "1.10.3"
 
 # 岛仔联动：网页把「正在播放」状态 POST 到这里，原生 SMTC 桥进程轮询读取。
 # 为什么必须走原生桥：WebView2/Chromium 只把歌名、歌手、封面报给 Windows SMTC，
@@ -3182,44 +3182,151 @@ def _walk_bytes(root):
 
 CACHE_KEEP = {"port.txt", "state.json", "bg.bin", "bg.json"}
 
+# 只认这些名字是 WebView2 的缓存目录（删掉会自动重建），别的一概不动
+WEBVIEW_CACHE_NAMES = {"Cache", "Code Cache", "GPUCache", "ShaderCache",
+                       "GrShaderCache", "GraphiteDawnCache", "DawnCache",
+                       "CacheStorage", "Service Worker", "ScriptCache"}
+
 
 def _purge_cache():
-    """只删缓存（api.log 等），保住 port.txt / state.json / 用户上传的背景"""
+    """只删真正的缓存：接口日志 + WebView2 profile 里的 Cache 目录。
+
+    ★ 白名单，不是黑名单。以前这里是"除白名单外全删"，结果把
+      music/（导入到软件的歌）、covers/（封面）、local.json（曲库）、
+      bg/（背景）、profile_*（WebView2 数据）一起清了。
+      现在只认 .log 和 Cache 类目录，用户数据一个字节都不碰。
+    """
     freed = 0
+    # 1) 数据目录根下的 *.log（api.log 在这）
     try:
         for name in os.listdir(CACHE_DIR):
             p = os.path.join(CACHE_DIR, name)
-            if name in CACHE_KEEP or name.startswith("bg"):
+            if not (os.path.isfile(p) and name.lower().endswith(".log")):
                 continue
-            if os.path.isdir(p):
-                freed += _walk_purge(p)
-                try:
-                    os.rmdir(p)
-                except Exception:
-                    pass
-            else:
-                try:
-                    sz = os.path.getsize(p)
-                    os.remove(p)
-                    freed += sz
-                except Exception:
-                    pass
-    except Exception:
-        pass
-    return freed
-
-
-def _walk_purge(root):
-    freed = 0
-    for dirpath, dirnames, files in os.walk(root, topdown=True):
-        for f in files:
-            p = os.path.join(dirpath, f)
             try:
                 sz = os.path.getsize(p)
                 os.remove(p)
                 freed += sz
             except Exception:
                 pass
+    except Exception:
+        pass
+
+    # 2) WebView2 profile_*/…/Cache 这类目录
+    try:
+        profiles = [os.path.join(CACHE_DIR, n) for n in os.listdir(CACHE_DIR)
+                    if n.startswith("profile_")]
+    except Exception:
+        profiles = []
+    for base in profiles:
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, _files in os.walk(base, topdown=True):
+            if dirpath[len(base):].count(os.sep) >= 4:
+                dirnames[:] = []
+                continue
+            keep = []
+            for d in list(dirnames):
+                if d in WEBVIEW_CACHE_NAMES:
+                    full = os.path.join(dirpath, d)
+                    freed += _walk_bytes(full)
+                    shutil.rmtree(full, ignore_errors=True)
+                else:
+                    keep.append(d)
+            dirnames[:] = keep
+    return freed
+
+
+def _protected_paths():
+    """用户数据禁区：导入到软件的歌、封面、背景、曲库与设置"""
+    base = os.path.abspath(DATA_DIR).lower()
+    return [os.path.join(base, x) for x in
+            ("music", "covers", "bg", "local.json", "state.json",
+             "autoopt.json", "dl_dir.txt", "port.txt")]
+
+
+def _is_protected(p):
+    try:
+        ap = os.path.abspath(p).lower().rstrip("\\/")
+    except Exception:
+        return False
+    for q in _protected_paths():
+        q = q.rstrip("\\/")
+        if ap == q or ap.startswith(q + os.sep):
+            return True
+    return False
+
+
+def _walk_purge(root, min_age=0, quiet=False):
+    """quiet=True 时只删“放了一会儿”的文件，正在被写入的临时文件一律放过。
+    禁区（导入的歌 / 封面 / 背景 / 曲库）直接拒绝，一个文件都不动。"""
+    if _is_protected(root):
+        opt_log("跳过受保护目录：%s" % root)
+        return 0
+    freed = 0
+    now = time.time()
+    for dirpath, dirnames, files in os.walk(root, topdown=True):
+        # 逐层剔除禁区（万一 root 就是数据目录，也不会往下钻进 music/ covers/ bg/）
+        dirnames[:] = [d for d in dirnames if not _is_protected(os.path.join(dirpath, d))]
+        for f in files:
+            p = os.path.join(dirpath, f)
+            try:
+                if _is_protected(p):
+                    continue
+                if min_age and (now - os.path.getmtime(p)) < min_age:
+                    continue
+                sz = os.path.getsize(p)
+                os.remove(p)
+                freed += sz
+            except Exception:
+                pass
+    return freed
+
+
+def _recycle_pending(d):
+    """目录里还有哪些真正待清的项（只认 $R 数据文件）。纯文件系统判断，不碰 shell"""
+    try:
+        return [n for n in os.listdir(d) if n.startswith("$R")]
+    except Exception:
+        return []
+
+
+def _recycle_purge_quiet():
+    """彻底无 UI 地清回收站：不调任何 shell 接口（SHQueryRecycleBinW / SHEmptyRecycleBinW
+    在卷回收站结构异常时会由系统弹「回收站已损坏，是否清空」），
+    只按 $R/$I 配对删文件：数据删不掉就连接它的 $I 索引一起留下，
+    绝不制造“孤立索引”，所以事后 Windows 也不会来问你要不要修复。"""
+    freed = 0
+    for drive in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        base = drive + ":\\$Recycle.Bin"
+        if not os.path.isdir(base):
+            continue
+        try:
+            sids = os.listdir(base)
+        except Exception:
+            continue
+        for sid in sids:
+            d = os.path.join(base, sid)
+            if not os.path.isdir(d):
+                continue
+            for n in _recycle_pending(d):
+                fp = os.path.join(d, n)
+                meta = os.path.join(d, "$I" + n[2:])
+                got = 0
+                try:
+                    if os.path.isdir(fp):
+                        got = _walk_purge(fp)
+                        os.rmdir(fp)
+                    else:
+                        got = os.path.getsize(fp)
+                        os.remove(fp)
+                except Exception:
+                    continue          # 删不动就整对跳过，$I 也不动
+                freed += got
+                try:
+                    os.remove(meta)
+                except Exception:
+                    pass
     return freed
 
 
@@ -3271,10 +3378,12 @@ def opt_scan(force=False):
     return res
 
 
-def opt_clean(keys):
+def opt_clean(keys, min_age=0):
     freed, done = 0, []
     for key, label, path in opt_targets():
         if key not in keys:
+            continue
+        if _is_protected(path):
             continue
         try:
             if key == "appcache":
@@ -3287,18 +3396,19 @@ def opt_clean(keys):
                 except Exception:
                     pass
             elif os.path.isfile(path):
+                if min_age and (time.time() - os.path.getmtime(path)) < min_age:
+                    continue
                 sz = os.path.getsize(path)
                 os.remove(path)
                 freed += sz
             else:
-                freed += _walk_purge(path)
+                freed += _walk_purge(path, min_age)
             done.append(label)
         except Exception:
             pass
     if "recycle" in keys:
         try:
-            SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND = 1, 2, 4
-            ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND)
+            freed += _recycle_purge_quiet()
             done.append("回收站")
         except Exception:
             pass
@@ -4238,6 +4348,16 @@ def autoopt_net_soft():
     return {"dns": dns, "tcp": st["tcp"], "ecn": st["ecn"]}
 
 
+def _silence_windows_errors():
+    """让本进程永不弹系统错误框（文件被占用、设备未就绪之类），保证后台静默"""
+    try:
+        SEM_FAILCRITICALERRORS = 0x0001
+        SEM_NOOPENFILEERRORBOX = 0x8000
+        ctypes.windll.kernel32.SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX)
+    except Exception:
+        pass
+
+
 def autoopt_once(reason="定时"):
     parts, ok_all, freed = [], True, 0
     now = time.time()
@@ -4251,9 +4371,10 @@ def autoopt_once(reason="定时"):
                 r = opt_bg(1)
                 parts.append("后台降级 %d 个" % int(r.get("touched") or 0))
             elif k == "clean":
-                r = opt_clean(["temp", "win_temp", "appcache", "logs", "recycle"])
+                r = opt_clean(["temp", "win_temp", "appcache", "logs"], min_age=600)
                 freed += int(r.get("freed") or 0)
-                parts.append("清理 %.1f MB" % ((r.get("freed") or 0) / 1048576.0))
+                freed += _recycle_purge_quiet()
+                parts.append("清理 %.1f MB" % (freed / 1048576.0))
             elif k == "net":
                 r = autoopt_net_soft()
                 parts.append("DNS %s · TCP %s" % ("刷新" if r["dns"] else "失败",
@@ -4333,6 +4454,7 @@ def autoopt_start():
     if AUTOOPT_STARTED[0]:
         return
     AUTOOPT_STARTED[0] = True
+    _silence_windows_errors()
     autoopt_load()
     threading.Thread(target=autoopt_loop, daemon=True).start()
 

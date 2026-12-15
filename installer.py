@@ -16,7 +16,7 @@ import time
 import winreg
 
 APP = "Bonfire"
-VER = "1.10.0"
+VER = "1.10.3"
 EXE_NAME = "Bonfire.exe"
 ZIP_NAME = "bonfire-player-开源包.zip"
 UNINST_NAME = "卸载 Bonfire.exe"
