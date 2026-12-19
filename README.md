@@ -25,7 +25,7 @@
 
 **装好的（推荐）**
 
-1. 到 [Releases](https://github.com/aishangniwwww/bonfire-player/releases/latest) 下载 `Bonfire-Setup-1.3.4.zip`（约 20 MB），**解压**出里面的 `Bonfire-安装程序.exe`；
+1. 到 [Releases](https://github.com/aishangniwwww/bonfire-player/releases/latest) 下载 `Bonfire-Setup-1.10.3.zip`（约 30 MB），**解压**出里面的 `Bonfire-安装程序.exe`；
 2. 双击 → 选目录（默认 `D:\Bonfire`）→ 可选桌面 / 开始菜单快捷方式 → 装完可直接启动；之后从桌面或开始菜单再开，不会重复解压；
 3. 卸载走「设置 → 应用」或目录里的 `卸载 Bonfire.exe`，右键菜单也能卸载。
 
@@ -44,15 +44,26 @@ python app.py
 2. 主界面按住窗口向下拽可移动、滚轮调音量、点齿轮进设置；
 3. 设置里按住窗口**向左滑**，右侧滑出一列分类（音源 / 窗口行为 / 外观 / 优化 …），点一类看一类；点 × 回去。
 
-<p align="center">
-  <img src="main.png" width="266">
-  <img src="lyr.png" width="266">
-  <img src="list.png" width="266">
-</p>
-<p align="center">
-  <img src="settings.png" width="266">
-  <img src="ball.png" width="120" alt="悬浮球">
-</p>
+## 支持的音频格式
+
+导入白名单来自 `app.py` 的 `AUDIO_EXT`，导入弹框、文件夹递归、链接导入共用这一份：
+
+| 后缀 | 情况 |
+| --- | --- |
+| `.mp3` | 正常播放 |
+| `.m4a` / `.aac` | 正常播放（AAC 系） |
+| `.flac` | 正常播放（无损） |
+| `.wav` | 正常播放 |
+| `.ogg` / `.opus` | 正常播放 |
+| `.mp4` / `.m4v` | 视频容器，只取其中的音轨 |
+| `.wma` | 能导入、能进曲库，但**不保证出声** |
+
+解码由 WebView2（Chromium 内核）负责，真正决定成败的是内核带不带这个解码器：
+
+- 不在白名单里的格式（APE、DSD、AIFF、独立 `.alac` 等）在选择框里就不出现，导入不了；
+- `.wma` 是微软私有格式，Chromium 系普遍不再内置它的解码器，可能出现「导入成功、曲库里有歌，但一播放就停在 0:00 且不报错」。遇到这种情况，先用工具转成 mp3 或 flac 再导。
+
+背景用的媒体是另一套，和播放能力无关：静态底 `JPG / PNG / WEBP / GIF`，动态底 `MP4 / WEBM`，氛围声 `MP3 / M4A / WAV`（音量 40%）。
 
 ## 特性
 
